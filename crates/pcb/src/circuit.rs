@@ -26,6 +26,9 @@ pub struct Rules {
     pub edge_part_reach: f64,
     /// Relative permittivity of the board material.
     pub permittivity: f64,
+    /// Printed labels: height of the capitals, and the gap kept around the text.
+    pub label_height: f64,
+    pub label_gap: f64,
 }
 impl Default for Rules {
     fn default() -> Self {
@@ -45,6 +48,8 @@ impl Default for Rules {
             temp_rise_c: 10.0,
             edge_part_reach: 0.5,
             permittivity: 4.4,
+            label_height: 1.0,
+            label_gap: 0.15,
         }
     }
 }
@@ -143,6 +148,17 @@ pub struct Footprint {
     pub pads: Vec<Pad>,
     /// x0, y0, x1, y1 of the space the part needs.
     pub courtyard: [f64; 4],
+    /// What the part itself prints on the board. Labels stay clear of it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub marks: Vec<Mark>,
+}
+
+/// A printed line through these points.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Mark {
+    pub width: f64,
+    pub path: Vec<[f64; 2]>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -273,7 +289,7 @@ impl Circuit {
         }
         let r = &self.rules;
         for (n, v) in [("track_width", r.track_width), ("via_drill", r.via_drill), ("routed_width", r.routed_width),
-                       ("copper_oz", r.copper_oz), ("inner_copper_oz", r.inner_copper_oz), ("temp_rise_c", r.temp_rise_c)] {
+                       ("copper_oz", r.copper_oz), ("inner_copper_oz", r.inner_copper_oz), ("temp_rise_c", r.temp_rise_c), ("label_height", r.label_height)] {
             if !(v > 0.0) {
                 return Err(format!("rule {n} must be greater than zero"));
             }

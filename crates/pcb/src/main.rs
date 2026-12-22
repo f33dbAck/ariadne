@@ -15,6 +15,8 @@ const HELP: &str = "ariadne: calculates a circuit board layout from a circuit
       --harm-price also weighs the circuit's couplings, X mm2 per unit.
   ariadne stray DESIGN.json [STEP]
       Lists the stray capacitance between nets in pF.
+  ariadne label DESIGN.json [-o DESIGN.json]
+      Places the printed labels again, leaving everything else as it is.
   ariadne check DESIGN.json
       Rebuilds a design and checks it again. Exits with 1 if a rule is broken.
   ariadne ops CIRCUIT.json
@@ -64,8 +66,9 @@ fn solve(mut board: Board, args: &[String], small: bool) -> Result<(), String> {
     } else {
         design(&mut board, &opt)?
     };
+    board.place_labels();
     let m = board.measure();
-    eprintln!("{}: valid layout in {:.2} s (seed {seed}), {:.1} mm2, {:.1} mm of track, {} vias", board.circuit.name, t.elapsed().as_secs_f64(), m.board_area_mm2, m.track_length_mm, m.vias);
+    eprintln!("{}: valid layout in {:.2} s (seed {seed}), {:.1} mm2, {:.1} mm of track, {} vias, {} of {} parts labelled", board.circuit.name, t.elapsed().as_secs_f64(), m.board_area_mm2, m.track_length_mm, m.vias, m.labels_placed, m.parts_placed);
     let text = serde_json::to_string_pretty(&to_json(&board, Some(seed))).unwrap();
     match output {
         Some(f) => std::fs::write(f, text).map_err(|e| format!("{f}: {e}")),
@@ -100,6 +103,18 @@ fn run() -> Result<(), String> {
         "stray" => {
             let step = rest.first().map_or(Ok(0.2), |v| number("STEP", v))?;
             Ok(println!("{}", serde_json::to_string_pretty(&stray(&from_json(&text)?, step)).unwrap()))
+        }
+        "label" => {
+            let mut b = from_json(&text)?;
+            b.place_labels();
+            let seed = serde_json::from_str::<serde_json::Value>(&text).ok().and_then(|v| v["seed"].as_u64());
+            let out = serde_json::to_string_pretty(&to_json(&b, seed)).unwrap();
+            eprintln!("{}: {} of {} parts labelled", b.circuit.name, b.labels.len(), b.circuit.parts.len());
+            match rest {
+                [] => Ok(println!("{out}")),
+                [o, f] if o == "-o" => std::fs::write(f, out).map_err(|e| format!("{f}: {e}")),
+                _ => Err(HELP.into()),
+            }
         }
         "check" => {
             let v = from_json(&text)?.check();

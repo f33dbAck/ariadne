@@ -4,3 +4,4 @@
 pub mod board;
 pub mod circuit;
 pub mod design;
+pub mod label;

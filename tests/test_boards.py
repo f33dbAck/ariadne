@@ -39,6 +39,9 @@ def test_board_passes(designs, board, tmp_path):
     rules, r = judge(designs[board], tmp_path, circuit)
     assert rules == set()
     assert r["kicad_errors"] == [] and r["wiring"] == [] and r["files"] == []
+    # Every part has a label that KiCad finds no fault with.
+    assert designs[board]["measures"]["labels_placed"] == len(circuit["parts"])
+    assert [w for w in r["kicad_warnings"] if "silk" in w] == []
 
 
 @pytest.mark.parametrize("board, limit", [("tiny", 60), ("filter_2layer", 230), ("filter_4layer", 230)])
@@ -50,6 +53,8 @@ def test_shrunk_board_passes(board, limit, tmp_path):
     rules, r = judge(d, tmp_path, circuit)
     assert rules == set() and r["kicad_errors"] == [] and r["wiring"] == []
     assert d["measures"]["board_area_mm2"] < limit
+    # Marks printed by two neighbouring parts may still touch; labels may not.
+    assert [w for w in r["kicad_warnings"] if "silk" in w and "Reference" in w] == []
 
 
 def track(net, a, b, width=0.2, layer="F.Cu"):

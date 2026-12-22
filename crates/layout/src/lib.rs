@@ -9,6 +9,7 @@ pub mod check;
 pub mod compact;
 pub mod coupling;
 pub mod fill;
+pub mod label;
 pub mod model;
 pub mod route;
 pub mod solve;

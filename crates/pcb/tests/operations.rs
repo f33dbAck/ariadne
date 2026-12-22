@@ -163,3 +163,28 @@ fn prototypes_keep_an_ordinary_size_and_harm_can_be_priced() {
     let (free, priced) = (run(0.0), run(1000.0));
     assert!(priced < free, "{priced} {free}");
 }
+
+#[test]
+fn labels_can_be_placed_checked_and_moved() {
+    let mut b = tiny();
+    design(&mut b, &Options::default()).unwrap();
+    b.place_labels();
+    assert_eq!(b.labels.len(), 5);
+    assert!(b.check().is_empty(), "{:?}", b.check());
+    let again = from_json(&to_json(&b, None).to_string()).unwrap();
+    assert_eq!(again.measure().labels_placed, 5);
+    // On top of the part's own pads, and then on another label.
+    let q = b.layout.poses[1].unwrap();
+    assert!(op(&mut b, &format!(r#"{{"op":"place_label","ref":"R1","x":{},"y":{}}}"#, q.x, q.y)).ok);
+    assert!(b.check().iter().any(|v| v.rule == "label" && v.message.contains("R1")));
+    let t = b.labels["R2"];
+    let side = if t.side == ariadne::circuit::Side::Bottom { "bottom" } else { "top" };
+    assert!(op(&mut b, &format!(r#"{{"op":"place_label","ref":"R1","x":{},"y":{},"rot":{},"side":"{side}"}}"#, t.x, t.y, t.rot)).ok);
+    assert!(b.check().iter().any(|v| v.message.contains("overlap")));
+    // A label goes when its part does, and comes back with it.
+    assert!(op(&mut b, r#"{"op":"remove","id":"R1"}"#).ok);
+    assert_eq!(b.labels.len(), 4);
+    assert!(!op(&mut b, r#"{"op":"place_label","ref":"R1","x":1,"y":1}"#).ok);
+    assert!(op(&mut b, r#"{"op":"undo"}"#).ok);
+    assert_eq!(b.labels.len(), 5);
+}

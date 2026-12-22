@@ -112,6 +112,25 @@ def export(design, path):
             if (p.GetPosition() - want).EuclideanNorm() > 1000:
                 sys.exit(f"{q['ref']}.{p.GetNumber()} is not where the engine put it")
 
+    # Stroke of 15 % of the height, the usual ratio for legible print.
+    height = nm(rules["label_height"])
+    labels = {o["ref"]: o for o in ops if o["op"] == "place_label"}
+    for f in board.GetFootprints():
+        text, label = f.Reference(), labels.get(f.GetReference())
+        text.SetVisible(label is not None)
+        if label:
+            back = label["side"] == "bottom"
+            text.SetLayer(pcbnew.B_SilkS if back else pcbnew.F_SilkS)
+            text.SetMirrored(back)
+            text.SetTextSize(pcbnew.VECTOR2I(height, height))
+            text.SetTextThickness(round(height * 0.15))
+            text.SetKeepUpright(False)
+            # KiCad 7 stores the angle relative to the part.
+            text.SetTextAngleDegrees(label["rot"] - f.GetOrientationDegrees())
+            if abs(text.GetDrawRotation().AsDegrees() - label["rot"]) % 180 > 1e-6:
+                sys.exit(f"the label of {f.GetReference()} is turned the wrong way")
+            text.SetPosition(at([label["x"], label["y"]]))
+
     fills = [(o["net"], o["layer"], o.get("region") or outline["points"]) for o in ops if o["op"] == "fill_area"]
     fills += [(la["net"], la["name"], outline["points"]) for la in circuit["layers"] if la["kind"] == "plane"]
     for op in ops:

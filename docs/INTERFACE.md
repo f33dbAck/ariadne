@@ -12,8 +12,8 @@ See `examples/*.json`. Fields: `name`, `layers` (top to bottom; `kind` is
 `signal`, or `plane` with a `net`), `outline` (`points`, `cutouts`), `parts`
 (`ref`, `footprint`, `value`, optional `fixed` position,
 or an `edge` the part must sit at: `left`, `right`, `top` or `bottom`), `nets` (`name`,
-`current` in amps, `pins` such as `"R1.2"`), `footprints` (pads and the room a
-part needs), and optionally `rules`, `near` (pairs of pins to keep close) and
+`current` in amps, `pins` such as `"R1.2"`), `footprints` (pads, the room a
+part needs, and the `marks` it prints), and optionally `rules`, `near` (pairs of pins to keep close) and
 `fills`, and `couplings`: pairs of nets with `per_pf`, the harm that 1 pF between
 them does, in any unit and with a sign. Adapters can fill these in;
 `adapters/ngspice` uses the frequency shift in %. Unknown fields are
@@ -41,6 +41,7 @@ one line. Agents can use it to build or change a board step by step.
 | Add via | `{"op":"add_via","net":"GND","at":[3,4]}` |
 | Fill area | `{"op":"fill_area","net":"GND","layer":"B.Cu"}` (optional `region`) |
 | Block area | `{"op":"block_area","region":[[0,0],[5,0],[5,5]],"layers":["F.Cu"],"blocks":["copper","vias","parts"]}` |
+| Place label | `{"op":"place_label","ref":"R1","x":10,"y":7,"rot":90,"side":"bottom"}` |
 | Remove | `{"op":"remove","id":"7"}` or a part, `"id":"R1"` |
 | Check | `{"op":"check"}` |
 | Measure | `{"op":"measure"}` |

@@ -52,6 +52,8 @@ Known limits:
   fixed, or placed by an operation, on either side and at any angle.)
 - Routing uses a 0.1 mm grid, so gaps finer than that are not exploited.
 - Vias always go through the whole board.
-- Labels printed on the board can overlap; KiCad reports them as warnings.
+- Labels are placed last and don't affect the board's size. Beside a part where
+  there is room, or else behind it on the back. A part's own printed marks may
+  still run off a board edge.
 - Only stray capacitance between nets is modelled. Track resistance and
   inductance, component bodies and gaps in planes are left out.

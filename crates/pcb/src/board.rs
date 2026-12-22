@@ -43,6 +43,13 @@ pub enum Op {
         layers: Vec<String>,
         blocks: Vec<Blocked>,
     },
+    /// Prints a part's reference, centred on this point. Moving the part
+    /// removes its label.
+    PlaceLabel {
+        r#ref: String,
+        #[serde(flatten)]
+        pose: PoseArgs,
+    },
     /// Takes the id an earlier operation returned, or a part's reference.
     Remove { id: String },
     Check,
@@ -51,7 +58,7 @@ pub enum Op {
     Undo,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct PoseArgs {
     pub x: f64,
     pub y: f64,
@@ -84,6 +91,7 @@ pub struct Measures {
     pub parts_placed: usize,
     pub track_length_mm: f64,
     pub vias: usize,
+    pub labels_placed: usize,
     pub smallest_gap_mm: Option<f64>,
     pub net_length_mm: BTreeMap<String, f64>,
 }
@@ -105,7 +113,9 @@ pub struct Reply {
 pub struct Board {
     pub circuit: Circuit,
     pub layout: Layout,
-    history: Vec<(Circuit, Layout)>,
+    /// One per part, by its reference.
+    pub labels: BTreeMap<String, PoseArgs>,
+    history: Vec<(Circuit, Layout, BTreeMap<String, PoseArgs>)>,
 }
 
 fn pts(v: &[[f64; 2]]) -> Vec<P> {
@@ -185,7 +195,7 @@ pub fn to_task(c: &Circuit) -> general::Task {
 impl Board {
     pub fn new(circuit: Circuit) -> Board {
         let layout = Layout::new(to_task(&circuit));
-        Board { circuit, layout, history: vec![] }
+        Board { circuit, layout, labels: BTreeMap::new(), history: vec![] }
     }
 
     pub fn load(text: &str) -> Result<Board, String> {
@@ -206,14 +216,14 @@ impl Board {
                 Ok(None)
             }
             Op::Undo => match self.history.pop() {
-                Some((c, l)) => {
-                    (self.circuit, self.layout) = (c, l);
+                Some((c, l, t)) => {
+                    (self.circuit, self.layout, self.labels) = (c, l, t);
                     Ok(None)
                 }
                 None => Err("there is nothing to undo".to_string()),
             },
             _ => {
-                let before = (self.circuit.clone(), self.layout.clone());
+                let before = (self.circuit.clone(), self.layout.clone(), self.labels.clone());
                 let r = self.change(op);
                 if r.is_ok() {
                     self.history.push(before);
@@ -270,7 +280,19 @@ impl Board {
                     return Err(format!("{} has a fixed position", r#ref));
                 }
                 self.layout.poses[i] = Some(to_general(&pose));
+                self.labels.remove(r#ref);
                 return Ok(Some(r#ref.clone()));
+            }
+            Op::PlaceLabel { r#ref, pose } => {
+                let i = self.part(r#ref).ok_or(format!("unknown part {}", r#ref))?;
+                if self.layout.poses[i].is_none() {
+                    return Err(format!("{} is not placed", r#ref));
+                }
+                if pose.rot.rem_euclid(90.0) != 0.0 {
+                    return Err("a label can only be turned in steps of 90 degrees".into());
+                }
+                self.labels.insert(r#ref.clone(), *pose);
+                return Ok(None);
             }
             Op::Remove { id } => {
                 if let Some(i) = self.part(id) {
@@ -278,6 +300,7 @@ impl Board {
                         return Err(format!("{id} has a fixed position"));
                     }
                     self.layout.poses[i].take().ok_or(format!("{id} is not placed"))?;
+                    self.labels.remove(id);
                 } else {
                     let found = id.parse().ok().and_then(|n: u32| self.layout.items.remove(&n));
                     found.ok_or(format!("nothing has the id {id}"))?;
@@ -356,7 +379,9 @@ impl Board {
     }
 
     pub fn check(&self) -> Vec<Violation> {
-        check::check(&self.layout).iter().map(|i| self.describe(i)).collect()
+        let mut v: Vec<Violation> = check::check(&self.layout).iter().map(|i| self.describe(i)).collect();
+        v.extend(self.check_labels());
+        v
     }
 
     pub fn measure(&self) -> Measures {
@@ -364,6 +389,7 @@ impl Board {
         let mut m = Measures {
             board_area_mm2: area(&self.circuit.outline.points) - self.circuit.outline.cutouts.iter().map(|c| area(c)).sum::<f64>(),
             parts_placed: self.layout.poses.iter().flatten().count(),
+            labels_placed: self.labels.len(),
             smallest_gap_mm: check::smallest_gap(&self.layout),
             ..Default::default()
         };
@@ -409,6 +435,9 @@ impl Board {
                         .into_iter().filter(|q| q.0).map(|q| q.1).collect(),
                 },
             });
+        }
+        for (part, q) in &self.labels {
+            ops.push(Op::PlaceLabel { r#ref: part.clone(), pose: PoseArgs { x: r(q.x), y: r(q.y), ..*q } });
         }
         ops
     }

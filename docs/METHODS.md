@@ -9,6 +9,7 @@ All but the last two methods sit behind a trait, so each can be replaced on its 
 | Minimisation | `maths::minimise::Minimiser` | Simulated annealing | Kirkpatrick, Gelatt, Vecchi 1983 |
 | Arranging bodies | `layout::arrange::Arranger` | Annealing on link length, overlaps and crossings | Crossings as a cost: Zhang et al., [Cypress](https://www.csl.cornell.edu/~zhiruz/pdfs/cypress-ispd2025.pdf), ISPD 2025 |
 | Routing many groups | `layout::route::Router` | Negotiated congestion | McMurchie, Ebeling, PathFinder, 1995 |
+| Placing labels | `maths::minimise::Minimiser` | Annealing over a list of possible places per label | Christensen, Marks, Shieber 1995 |
 | Smallest space | `layout::compact::Compactor` (not a trait yet) | Iterated local search over a pool of finished layouts | Lourenco, Martin, Stutzle 2003 |
 | Stray capacitance | `maths::field` (not a trait yet) | Method of moments with image charges for the board material | Harrington 1968; Silvester 1968 |
 

@@ -47,12 +47,27 @@ def convert(name):
         if d.x:
             pad["drill"] = mm(d.x)
         pads.append(pad)
+    marks = []
+    for g in f.GraphicalItems():
+        if g.GetLayer() == pcbnew.F_SilkS and hasattr(g, "GetShape"):
+            if g.GetShape() == pcbnew.SHAPE_T_SEGMENT:
+                paths = [[g.GetStart(), g.GetEnd()]]
+            elif g.GetShape() == pcbnew.SHAPE_T_POLY:
+                s = g.GetPolyShape()
+                rings = [s.Outline(i) for i in range(s.OutlineCount())]
+                paths = [[r.CPoint(k % r.PointCount()) for k in range(r.PointCount() + 1)] for r in rings]
+            else:
+                # Arcs and circles by the box around them.
+                b = g.GetBoundingBox()
+                x0, y0, x1, y1 = b.GetLeft(), b.GetTop(), b.GetRight(), b.GetBottom()
+                paths = [[pcbnew.VECTOR2I(*q) for q in ((x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0))]]
+            marks += [{"width": mm(g.GetWidth()), "path": [[mm(q.x), mm(q.y)] for q in w]} for w in paths]
     ends = [q for g in f.GraphicalItems() if g.GetLayer() == pcbnew.F_CrtYd and hasattr(g, "GetStart")
             for q in (g.GetStart(), g.GetEnd())]
     if not ends:
         sys.exit(f"{name}: no courtyard outline")
     xs, ys = [mm(q.x) for q in ends], [mm(q.y) for q in ends]
-    return {"pads": pads, "courtyard": [min(xs), min(ys), max(xs), max(ys)]}
+    return {"pads": pads, "courtyard": [min(xs), min(ys), max(xs), max(ys)], "marks": marks}
 
 
 if __name__ == "__main__":
