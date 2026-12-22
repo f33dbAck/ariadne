@@ -1,0 +1,8 @@
+[package]
+name = "layout"
+version.workspace = true
+edition.workspace = true
+description = "Constrained arrangement and routing of any bodies, terminals and paths"
+
+[dependencies]
+maths = { path = "../maths" }

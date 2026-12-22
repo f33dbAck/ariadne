@@ -1,0 +1,24 @@
+# Methods and their sources
+
+Every method sits behind a trait, so it can be replaced on its own.
+
+| Job | Trait | Method now | Source |
+| --- | --- | --- | --- |
+| Cheapest path in a graph | `maths::graph::ShortestPath` | A* | Hart, Nilsson, Raphael 1968 |
+| Check on the above | same | Dijkstra | Dijkstra 1959 |
+| Minimisation | `maths::minimise::Minimiser` | Simulated annealing | Kirkpatrick, Gelatt, Vecchi 1983 |
+| Arranging bodies | `layout::arrange::Arranger` | Annealing on link length, overlaps and crossings | Crossings as a cost: Zhang et al., [Cypress](https://www.csl.cornell.edu/~zhiruz/pdfs/cypress-ispd2025.pdf), ISPD 2025 |
+| Routing many groups | `layout::route::Router` | Negotiated congestion | McMurchie, Ebeling, PathFinder, 1995 |
+
+## Newer methods considered
+
+- **Shortest paths, Duan et al. 2025** ([paper](https://arxiv.org/abs/2504.17033)).
+  Better than Dijkstra in theory. [Castro et al.](https://arxiv.org/abs/2511.03007v3)
+  implemented it and found Dijkstra 3 to 4 times faster in every test, grids
+  included, so it is not used.
+- **Gradient-based placement, Cypress 2025.** Beats annealing clearly on its
+  test boards of 41 to 476 parts, using a GPU. Our boards have up to 17 parts,
+  where annealing takes about a second. It is the first candidate when boards grow.
+
+To add a method, implement the trait next to the current one and choose it where
+the solver is put together (`design` in `crates/pcb/src/design.rs`).

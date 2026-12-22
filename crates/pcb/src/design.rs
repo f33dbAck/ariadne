@@ -1,0 +1,106 @@
+//! From circuit to finished board.
+use crate::board::{Board, Op};
+use layout::arrange::{ArrangeOptions, Shuffle};
+use layout::route::{Negotiated, RouteError, RouteOptions};
+use layout::solve::{Failure, Solver};
+use maths::graph::AStar;
+use serde_json::{json, Value};
+
+pub const FORMAT: &str = "pcb-engine/1";
+
+#[derive(Clone, Copy, Debug)]
+pub struct Options {
+    pub first_seed: u64,
+    pub attempts: u64,
+    pub threads: usize,
+    pub arrange: ArrangeOptions,
+    pub route: RouteOptions,
+}
+impl Default for Options {
+    fn default() -> Self {
+        Options {
+            first_seed: 0,
+            attempts: 32,
+            threads: std::thread::available_parallelism().map_or(1, |n| n.get()),
+            arrange: ArrangeOptions { steps: 200_000, margin: 0.4, grid: 0.1, crossing_cost: 5.0 },
+            route: RouteOptions { grid: 0.1, joint_cost: 2.0, tries_per_group: 30 },
+        }
+    }
+}
+
+/// Fills in the board and returns the seed that worked.
+pub fn design(b: &mut Board, opt: &Options) -> Result<u64, String> {
+    let solver = Solver {
+        arranger: Box::new(Shuffle { options: opt.arrange }),
+        router: Box::new(Negotiated::<AStar>::new(opt.route)),
+    };
+    let seeds = opt.first_seed..opt.first_seed + opt.attempts.max(1);
+    match solver.solve(&b.layout, seeds, opt.threads) {
+        Ok(s) => {
+            b.layout = s.layout;
+            Ok(s.seed)
+        }
+        Err(failed) => {
+            let mut why: Vec<(String, usize)> = vec![];
+            for (_, f) in &failed {
+                let text = explain(b, f);
+                match why.iter_mut().find(|w| w.0 == text) {
+                    Some(w) => w.1 += 1,
+                    None => why.push((text, 1)),
+                }
+            }
+            why.sort_by_key(|w| std::cmp::Reverse(w.1));
+            let lines: Vec<String> = why.iter().map(|(t, n)| format!("  {n} of {} tries: {t}", failed.len())).collect();
+            Err(format!("no valid layout found\n{}", lines.join("\n")))
+        }
+    }
+}
+
+fn explain(b: &Board, f: &Failure) -> String {
+    match f {
+        Failure::DoesNotFit => "the parts don't fit on the board without overlapping".into(),
+        Failure::Route(RouteError::StillConflicting { tries }) => format!("tracks still conflict after {tries} tries"),
+        Failure::Route(RouteError::Unreachable { group, body, terminal }) => {
+            let part = &b.circuit.parts[*body];
+            let pad = &b.circuit.footprints[&part.footprint].pads[*terminal].num;
+            format!("no track for {} fits through to {}.{pad}", b.circuit.nets[*group].name, part.r#ref)
+        }
+        // Item ids belong to the failed layout, so only the rule is named.
+        Failure::Rejected(i) => format!("a finished layout broke a rule: {:?}", i.rule),
+    }
+}
+
+pub fn to_json(b: &Board, seed: Option<u64>) -> Value {
+    json!({
+        "format": FORMAT,
+        "name": b.circuit.name,
+        "seed": seed,
+        "violations": b.check(),
+        "measures": b.measure(),
+        "operations": b.to_ops(),
+        "circuit": b.circuit,
+    })
+}
+
+/// Rebuilds a finished design from its circuit and operations.
+pub fn from_json(text: &str) -> Result<Board, String> {
+    #[derive(serde::Deserialize)]
+    struct Saved {
+        format: String,
+        circuit: crate::circuit::Circuit,
+        operations: Vec<Op>,
+    }
+    let s: Saved = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    if s.format != FORMAT {
+        return Err(format!("this file uses the format {}, not {FORMAT}", s.format));
+    }
+    s.circuit.validate()?;
+    let mut b = Board::new(s.circuit);
+    for op in &s.operations {
+        let r = b.apply(op);
+        if let Some(e) = r.error {
+            return Err(e);
+        }
+    }
+    Ok(b)
+}

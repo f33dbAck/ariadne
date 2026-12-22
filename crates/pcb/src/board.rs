@@ -1,0 +1,404 @@
+//! The board being designed, and the atomic operations that change it.
+//!
+//! Operations are plain JSON, so the solver and an outside agent use exactly
+//! the same ones. A finished design is simply the list of operations.
+use crate::circuit::*;
+use layout::check::{self, Issue, Rule, What};
+use layout::model::{self as general, Blocks, Item, Layout};
+use maths::geom::{poly_area, P};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Blocked {
+    Copper,
+    Vias,
+    Parts,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Op {
+    SetLayers { layers: Vec<Layer> },
+    SetOutline { outline: Outline },
+    PlacePart {
+        r#ref: String,
+        #[serde(flatten)]
+        pose: PoseArgs,
+    },
+    AddTrack { net: String, layer: String, width: f64, path: Vec<[f64; 2]> },
+    AddVia { net: String, at: [f64; 2] },
+    /// Without a region the whole layer is filled.
+    FillArea {
+        net: String,
+        layer: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        region: Option<Vec<[f64; 2]>>,
+    },
+    /// No layers listed means every layer.
+    BlockArea {
+        region: Vec<[f64; 2]>,
+        #[serde(default)]
+        layers: Vec<String>,
+        blocks: Vec<Blocked>,
+    },
+    /// Takes the id an earlier operation returned, or a part's reference.
+    Remove { id: String },
+    Check,
+    Measure,
+    /// Reverses the last change.
+    Undo,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PoseArgs {
+    pub x: f64,
+    pub y: f64,
+    #[serde(default)]
+    pub rot: f64,
+    #[serde(default = "top")]
+    pub side: Side,
+}
+fn top() -> Side {
+    Side::Top
+}
+
+/// A broken rule or missing connection.
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct Violation {
+    pub rule: &'static str,
+    pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub at: Option<[f64; 2]>,
+    /// Measured and required values in mm, where the rule is about a size.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub actual: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub required: Option<f64>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, PartialEq)]
+pub struct Measures {
+    pub board_area_mm2: f64,
+    pub parts_placed: usize,
+    pub track_length_mm: f64,
+    pub vias: usize,
+    pub smallest_gap_mm: Option<f64>,
+    pub net_length_mm: BTreeMap<String, f64>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Reply {
+    pub ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub violations: Option<Vec<Violation>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub measures: Option<Measures>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Board {
+    pub circuit: Circuit,
+    pub layout: Layout,
+    history: Vec<(Circuit, Layout)>,
+}
+
+fn pts(v: &[[f64; 2]]) -> Vec<P> {
+    v.iter().map(|&q| q.into()).collect()
+}
+fn raw(v: &[P]) -> Vec<[f64; 2]> {
+    v.iter().map(|&q| q.into()).collect()
+}
+fn to_general(q: &Pose) -> general::Pose {
+    general::Pose { x: q.x, y: q.y, rot: q.rot, flipped: q.side == Side::Bottom }
+}
+
+/// States a circuit as a general layout task.
+pub fn to_task(c: &Circuit) -> general::Task {
+    let r = &c.rules;
+    let net_of = c.pad_nets();
+    let pin = |name: &String| {
+        let (part, num) = name.rsplit_once('.').expect("validated pin");
+        let b = c.parts.iter().position(|q| q.r#ref == part).unwrap();
+        (b, c.footprints[&c.parts[b].footprint].pads.iter().position(|q| q.num == num).unwrap())
+    };
+    general::Task {
+        space: general::Space {
+            boundary: pts(&c.outline.points),
+            holes: c.outline.cutouts.iter().map(|q| pts(q)).collect(),
+            sheets: c.layers.iter().map(|l| general::Sheet {
+                solid: if l.kind == LayerKind::Plane { l.net.as_ref().and_then(|n| c.net_index(n)) } else { None },
+            }).collect(),
+        },
+        limits: general::Limits {
+            gap: r.clearance,
+            joint_path_gap: r.via_track_clearance,
+            joint_radius: r.via_diameter / 2.0,
+            joint_hole_radius: r.via_drill / 2.0,
+            hole_gap: r.hole_to_hole,
+            edge_gap: r.edge_clearance,
+            fill_gap: r.fill_clearance,
+            fill_min_width: r.fill_min_width,
+        },
+        bodies: c.parts.iter().map(|q| {
+            let f = &c.footprints[&q.footprint];
+            general::Body {
+                room: f.courtyard,
+                fixed: q.fixed.as_ref().map(to_general),
+                terminals: f.pads.iter().map(|d| general::Terminal {
+                    at: P { x: d.x, y: d.y },
+                    shape: d.local_shape(),
+                    hole_radius: d.drill / 2.0,
+                    group: net_of.get(&format!("{}.{}", q.r#ref, d.num)).copied(),
+                }).collect(),
+            }
+        }).collect(),
+        groups: c.nets.iter().map(|n| {
+            // Nets with a plane or a fill are easy to reach from anywhere.
+            let easy = c.layers.iter().any(|l| l.net.as_ref() == Some(&n.name)) || c.fills.iter().any(|f| f.net == n.name);
+            general::Group {
+                min_width: (0..c.layers.len()).map(|l| r.width_for(n.current, c.is_outer(l))).collect(),
+                width: r.routed_width,
+                weight: if easy { 0.2 } else { 1.0 },
+            }
+        }).collect(),
+        attract: c.near.iter().map(|[a, b]| [pin(a), pin(b)]).collect(),
+        fills: c.fills.iter().map(|f| (c.net_index(&f.net).unwrap(), c.layer_index(&f.layer).unwrap())).collect(),
+    }
+}
+
+impl Board {
+    pub fn new(circuit: Circuit) -> Board {
+        let layout = Layout::new(to_task(&circuit));
+        Board { circuit, layout, history: vec![] }
+    }
+
+    pub fn load(text: &str) -> Result<Board, String> {
+        Ok(Board::new(Circuit::parse(text)?))
+    }
+
+    pub fn apply(&mut self, op: &Op) -> Reply {
+        let mut reply = Reply { ok: true, id: None, error: None, violations: None, measures: None };
+        let done = match op {
+            Op::Check => {
+                let v = self.check();
+                reply.ok = v.is_empty();
+                reply.violations = Some(v);
+                Ok(None)
+            }
+            Op::Measure => {
+                reply.measures = Some(self.measure());
+                Ok(None)
+            }
+            Op::Undo => match self.history.pop() {
+                Some((c, l)) => {
+                    (self.circuit, self.layout) = (c, l);
+                    Ok(None)
+                }
+                None => Err("there is nothing to undo".to_string()),
+            },
+            _ => {
+                let before = (self.circuit.clone(), self.layout.clone());
+                let r = self.change(op);
+                if r.is_ok() {
+                    self.history.push(before);
+                }
+                r
+            }
+        };
+        match done {
+            Ok(id) => reply.id = id,
+            Err(e) => {
+                reply.ok = false;
+                reply.error = Some(e);
+            }
+        }
+        reply
+    }
+
+    fn net(&self, name: &str) -> Result<usize, String> {
+        self.circuit.net_index(name).ok_or(format!("unknown net {name}"))
+    }
+    fn layer(&self, name: &str) -> Result<usize, String> {
+        self.circuit.layer_index(name).ok_or(format!("unknown layer {name}"))
+    }
+    fn part(&self, name: &str) -> Option<usize> {
+        self.circuit.parts.iter().position(|q| q.r#ref == name)
+    }
+    fn restate(&mut self, c: Circuit) -> Result<(), String> {
+        c.validate()?;
+        self.layout.task = std::sync::Arc::new(to_task(&c));
+        self.circuit = c;
+        Ok(())
+    }
+
+    fn change(&mut self, op: &Op) -> Result<Option<String>, String> {
+        let region_ok = |r: &Vec<[f64; 2]>| if r.len() < 3 { Err("a region needs at least three points".to_string()) } else { Ok(()) };
+        let item = match op {
+            Op::SetLayers { layers } => {
+                if self.layout.items.values().any(|i| !matches!(i, Item::Joint { .. })) {
+                    return Err("remove tracks, fills and blocked areas before changing the layers".into());
+                }
+                let mut c = self.circuit.clone();
+                c.layers = layers.clone();
+                return self.restate(c).map(|_| None);
+            }
+            Op::SetOutline { outline } => {
+                let mut c = self.circuit.clone();
+                c.outline = outline.clone();
+                return self.restate(c).map(|_| None);
+            }
+            Op::PlacePart { r#ref, pose } => {
+                let i = self.part(r#ref).ok_or(format!("unknown part {}", r#ref))?;
+                let pose = Pose { x: pose.x, y: pose.y, rot: pose.rot, side: pose.side };
+                if self.circuit.parts[i].fixed.is_some_and(|f| f != pose) {
+                    return Err(format!("{} has a fixed position", r#ref));
+                }
+                self.layout.poses[i] = Some(to_general(&pose));
+                return Ok(Some(r#ref.clone()));
+            }
+            Op::Remove { id } => {
+                if let Some(i) = self.part(id) {
+                    if self.circuit.parts[i].fixed.is_some() {
+                        return Err(format!("{id} has a fixed position"));
+                    }
+                    self.layout.poses[i].take().ok_or(format!("{id} is not placed"))?;
+                } else {
+                    let found = id.parse().ok().and_then(|n: u32| self.layout.items.remove(&n));
+                    found.ok_or(format!("nothing has the id {id}"))?;
+                }
+                return Ok(None);
+            }
+            Op::AddTrack { net, layer, width, path } => {
+                if path.len() < 2 || !(*width > 0.0) {
+                    return Err("a track needs two or more points and a width above zero".into());
+                }
+                let sheet = self.layer(layer)?;
+                if self.circuit.layers[sheet].kind == LayerKind::Plane {
+                    return Err(format!("{layer} is a plane layer and can't carry tracks"));
+                }
+                Item::Path { group: self.net(net)?, sheet, width: *width, points: pts(path) }
+            }
+            Op::AddVia { net, at } => Item::Joint { group: self.net(net)?, at: (*at).into() },
+            Op::FillArea { net, layer, region } => {
+                region.as_ref().map_or(Ok(()), region_ok)?;
+                Item::Fill { group: self.net(net)?, sheet: self.layer(layer)?, region: region.as_ref().map(|r| pts(r)) }
+            }
+            Op::BlockArea { region, layers, blocks } => {
+                region_ok(region)?;
+                let sheets = if layers.is_empty() {
+                    (0..self.circuit.layers.len()).collect()
+                } else {
+                    layers.iter().map(|l| self.layer(l)).collect::<Result<_, _>>()?
+                };
+                let has = |b| blocks.contains(&b);
+                Item::Block {
+                    region: pts(region),
+                    sheets,
+                    blocks: Blocks { paths: has(Blocked::Copper), joints: has(Blocked::Vias), bodies: has(Blocked::Parts) },
+                }
+            }
+            Op::Check | Op::Measure | Op::Undo => unreachable!(),
+        };
+        Ok(Some(self.layout.add(item).to_string()))
+    }
+
+    fn name(&self, w: What) -> String {
+        let net = |g: Option<usize>| g.map_or("no net", |g| &self.circuit.nets[g].name);
+        match w {
+            What::Body(i) => self.circuit.parts[i].r#ref.clone(),
+            What::Terminal(b, t) => {
+                let part = &self.circuit.parts[b];
+                let num = &self.circuit.footprints[&part.footprint].pads[t].num;
+                format!("pad {}.{num} ({})", part.r#ref, net(self.layout.task.bodies[b].terminals[t].group))
+            }
+            What::Item(id) => match &self.layout.items[&id] {
+                Item::Path { group, .. } => format!("track {id} ({})", net(Some(*group))),
+                Item::Joint { group, .. } => format!("via {id} ({})", net(Some(*group))),
+                Item::Fill { group, .. } => format!("fill {id} ({})", net(Some(*group))),
+                Item::Block { .. } => format!("blocked area {id}"),
+            },
+        }
+    }
+
+    pub fn describe(&self, i: &Issue) -> Violation {
+        let a = self.name(i.what);
+        let b = i.other.map(|w| self.name(w)).unwrap_or_default();
+        let (rule, message) = match i.rule {
+            Rule::NotPlaced => ("part_not_placed", format!("{a} has no position")),
+            Rule::OutsideSpace => ("part_off_board", format!("{a} is not fully on the board")),
+            Rule::BodiesOverlap => ("parts_overlap", format!("{a} and {b} overlap")),
+            Rule::BlockedRegion => ("blocked_area", format!("{a} is in {b}")),
+            Rule::TooNarrow => ("track_width", format!("{a} is too narrow")),
+            Rule::EdgeGap => ("edge_clearance", format!("{a} is too close to the board edge")),
+            Rule::HoleGap => ("hole_to_hole", format!("the holes of {a} and {b} are too close")),
+            Rule::Touching => ("short", format!("{a} touches {b}")),
+            Rule::Gap => ("clearance", format!("{a} is too close to {b}")),
+            Rule::NotLinked => ("not_connected", format!("{a} is not connected to {b}")),
+        };
+        Violation { rule, message, at: i.at.map(|q| q.into()), actual: i.actual, required: i.required }
+    }
+
+    pub fn check(&self) -> Vec<Violation> {
+        check::check(&self.layout).iter().map(|i| self.describe(i)).collect()
+    }
+
+    pub fn measure(&self) -> Measures {
+        let area = |q: &[[f64; 2]]| poly_area(&pts(q));
+        let mut m = Measures {
+            board_area_mm2: area(&self.circuit.outline.points) - self.circuit.outline.cutouts.iter().map(|c| area(c)).sum::<f64>(),
+            parts_placed: self.layout.poses.iter().flatten().count(),
+            smallest_gap_mm: check::smallest_gap(&self.layout),
+            ..Default::default()
+        };
+        for it in self.layout.items.values() {
+            match it {
+                Item::Path { group, points, .. } => {
+                    let l: f64 = points.windows(2).map(|w| w[0].dist(w[1])).sum();
+                    m.track_length_mm += l;
+                    *m.net_length_mm.entry(self.circuit.nets[*group].name.clone()).or_default() += l;
+                }
+                Item::Joint { .. } => m.vias += 1,
+                _ => {}
+            }
+        }
+        m
+    }
+
+    /// The operations that rebuild this board from its circuit.
+    pub fn to_ops(&self) -> Vec<Op> {
+        let c = &self.circuit;
+        // Tidies values such as 12.300000000000001; far below any tolerance.
+        let r = |v: f64| (v * 1e6).round() / 1e6;
+        let rp = |v: &[P]| -> Vec<[f64; 2]> { raw(v).into_iter().map(|q| [r(q[0]), r(q[1])]).collect() };
+        let net = |g: usize| c.nets[g].name.clone();
+        let layer = |s: usize| c.layers[s].name.clone();
+        let mut ops = vec![Op::SetLayers { layers: c.layers.clone() }, Op::SetOutline { outline: c.outline.clone() }];
+        for (part, q) in c.parts.iter().zip(&self.layout.poses) {
+            if let Some(q) = q {
+                let side = if q.flipped { Side::Bottom } else { Side::Top };
+                let pose = part.fixed.map_or(PoseArgs { x: r(q.x), y: r(q.y), rot: q.rot, side }, |f| PoseArgs { x: f.x, y: f.y, rot: f.rot, side: f.side });
+                ops.push(Op::PlacePart { r#ref: part.r#ref.clone(), pose });
+            }
+        }
+        for it in self.layout.items.values() {
+            ops.push(match it {
+                Item::Path { group, sheet, width, points } => Op::AddTrack { net: net(*group), layer: layer(*sheet), width: r(*width), path: rp(points) },
+                Item::Joint { group, at } => Op::AddVia { net: net(*group), at: rp(&[*at])[0] },
+                Item::Fill { group, sheet, region } => Op::FillArea { net: net(*group), layer: layer(*sheet), region: region.as_ref().map(|q| rp(q)) },
+                Item::Block { region, sheets, blocks } => Op::BlockArea {
+                    region: rp(region),
+                    layers: sheets.iter().map(|&s| layer(s)).collect(),
+                    blocks: [(blocks.paths, Blocked::Copper), (blocks.joints, Blocked::Vias), (blocks.bodies, Blocked::Parts)]
+                        .into_iter().filter(|q| q.0).map(|q| q.1).collect(),
+                },
+            });
+        }
+        ops
+    }
+}

@@ -1,0 +1,5 @@
+[package]
+name = "maths"
+version.workspace = true
+edition.workspace = true
+description = "Geometry, graphs and minimisation. Knows nothing about what they are used for."

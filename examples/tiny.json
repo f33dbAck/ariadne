@@ -1,0 +1,195 @@
+{
+ "name": "tiny",
+ "layers": [
+  {
+   "name": "F.Cu",
+   "kind": "signal",
+   "gap_below": 1.51
+  },
+  {
+   "name": "B.Cu",
+   "kind": "signal"
+  }
+ ],
+ "outline": {
+  "points": [
+   [
+    0,
+    0
+   ],
+   [
+    20,
+    0
+   ],
+   [
+    20,
+    15
+   ],
+   [
+    0,
+    15
+   ]
+  ]
+ },
+ "parts": [
+  {
+   "ref": "J1",
+   "footprint": "Connector_PinHeader_2.54mm:PinHeader_1x02_P2.54mm_Vertical",
+   "value": "5V",
+   "fixed": {
+    "x": 2.5,
+    "y": 6.2
+   }
+  },
+  {
+   "ref": "R1",
+   "footprint": "Resistor_SMD:R_0603_1608Metric",
+   "value": "1k"
+  },
+  {
+   "ref": "R2",
+   "footprint": "Resistor_SMD:R_0603_1608Metric",
+   "value": "1k"
+  },
+  {
+   "ref": "D1",
+   "footprint": "LED_SMD:LED_0603_1608Metric",
+   "value": "red"
+  },
+  {
+   "ref": "D2",
+   "footprint": "LED_SMD:LED_0603_1608Metric",
+   "value": "green"
+  }
+ ],
+ "nets": [
+  {
+   "name": "VCC",
+   "current": 0.01,
+   "pins": [
+    "J1.1",
+    "R1.1",
+    "R2.1"
+   ]
+  },
+  {
+   "name": "GND",
+   "current": 0.01,
+   "pins": [
+    "J1.2",
+    "D1.1",
+    "D2.1"
+   ]
+  },
+  {
+   "name": "LED1",
+   "current": 0.005,
+   "pins": [
+    "R1.2",
+    "D1.2"
+   ]
+  },
+  {
+   "name": "LED2",
+   "current": 0.005,
+   "pins": [
+    "R2.2",
+    "D2.2"
+   ]
+  }
+ ],
+ "near": [],
+ "fills": [],
+ "footprints": {
+  "Connector_PinHeader_2.54mm:PinHeader_1x02_P2.54mm_Vertical": {
+   "pads": [
+    {
+     "num": "1",
+     "shape": "rect",
+     "x": 0.0,
+     "y": 0.0,
+     "w": 1.7,
+     "h": 1.7,
+     "angle": 0.0,
+     "drill": 1.0
+    },
+    {
+     "num": "2",
+     "shape": "oval",
+     "x": 0.0,
+     "y": 2.54,
+     "w": 1.7,
+     "h": 1.7,
+     "angle": 0.0,
+     "drill": 1.0
+    }
+   ],
+   "courtyard": [
+    -1.8,
+    -1.8,
+    1.8,
+    4.35
+   ]
+  },
+  "LED_SMD:LED_0603_1608Metric": {
+   "pads": [
+    {
+     "num": "1",
+     "shape": "roundrect",
+     "x": -0.7875,
+     "y": 0.0,
+     "w": 0.875,
+     "h": 0.95,
+     "angle": 0.0,
+     "corner": 0.21875
+    },
+    {
+     "num": "2",
+     "shape": "roundrect",
+     "x": 0.7875,
+     "y": 0.0,
+     "w": 0.875,
+     "h": 0.95,
+     "angle": 0.0,
+     "corner": 0.21875
+    }
+   ],
+   "courtyard": [
+    -1.48,
+    -0.73,
+    1.48,
+    0.73
+   ]
+  },
+  "Resistor_SMD:R_0603_1608Metric": {
+   "pads": [
+    {
+     "num": "1",
+     "shape": "roundrect",
+     "x": -0.825,
+     "y": 0.0,
+     "w": 0.8,
+     "h": 0.95,
+     "angle": 0.0,
+     "corner": 0.2
+    },
+    {
+     "num": "2",
+     "shape": "roundrect",
+     "x": 0.825,
+     "y": 0.0,
+     "w": 0.8,
+     "h": 0.95,
+     "angle": 0.0,
+     "corner": 0.2
+    }
+   ],
+   "courtyard": [
+    -1.48,
+    -0.73,
+    1.48,
+    0.73
+   ]
+  }
+ }
+}

@@ -1,0 +1,43 @@
+# Interface
+
+Everything enters and leaves as JSON. Lengths are millimetres, angles are
+degrees counter-clockwise, and y points down. A tool is connected by writing an
+adapter that produces a circuit or reads a design; the engine stays unchanged.
+
+    tool -> adapter -> circuit -> engine -> design -> adapter -> tool
+
+## Circuit
+
+See `examples/*.json`. Fields: `name`, `layers` (top to bottom; `kind` is
+`signal`, or `plane` with a `net`), `outline` (`points`, `cutouts`), `parts`
+(`ref`, `footprint`, `value`, optional `fixed` position), `nets` (`name`,
+`current` in amps, `pins` such as `"R1.2"`), `footprints` (pads and the room a
+part needs), and optionally `rules`, `near` (pairs of pins to keep close) and
+`fills`. Unknown fields are refused, so spelling mistakes don't pass silently.
+
+## Design
+
+`format` (`pcb-engine/1`), `violations`, `measures`, the `circuit`, and
+`operations`: the list that rebuilds the board from nothing.
+
+## Operations
+
+`pcb-engine ops CIRCUIT.json` reads one operation per line and answers each with
+one line. Agents can use it to build or change a board step by step.
+
+| Operation | Example |
+| --- | --- |
+| Set layers | `{"op":"set_layers","layers":[{"name":"F.Cu","kind":"signal"}]}` |
+| Set outline | `{"op":"set_outline","outline":{"points":[[0,0],[20,0],[20,15],[0,15]]}}` |
+| Place part | `{"op":"place_part","ref":"R1","x":10,"y":5,"rot":90,"side":"top"}` |
+| Add track | `{"op":"add_track","net":"VCC","layer":"F.Cu","width":0.2,"path":[[1,1],[5,1]]}` |
+| Add via | `{"op":"add_via","net":"GND","at":[3,4]}` |
+| Fill area | `{"op":"fill_area","net":"GND","layer":"B.Cu"}` (optional `region`) |
+| Block area | `{"op":"block_area","region":[[0,0],[5,0],[5,5]],"layers":["F.Cu"],"blocks":["copper","vias","parts"]}` |
+| Remove | `{"op":"remove","id":"7"}` or a part, `"id":"R1"` |
+| Check | `{"op":"check"}` |
+| Measure | `{"op":"measure"}` |
+
+`{"op":"undo"}` reverses the last change. Every answer has `ok`, plus `id`,
+`error`, `violations` or `measures` where they apply. A refused operation
+changes nothing.

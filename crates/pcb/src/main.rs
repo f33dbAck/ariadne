@@ -1,0 +1,89 @@
+use pcb_engine::board::{Board, Op};
+use pcb_engine::design::{design, from_json, to_json, Options};
+use std::io::{BufRead, Write};
+use std::process::ExitCode;
+
+const HELP: &str = "pcb-engine: calculates a circuit board layout from a circuit
+
+  pcb-engine solve CIRCUIT.json [-o DESIGN.json] [--seed N] [--attempts N] [--threads N] [--margin MM]
+      Places and routes the circuit. Exits with 1 if no valid layout is found.
+  pcb-engine check DESIGN.json
+      Rebuilds a design and checks it again. Exits with 1 if a rule is broken.
+  pcb-engine ops CIRCUIT.json
+      Reads one operation per line (JSON) and answers each with one line (JSON).
+
+See docs/INTERFACE.md for the formats.";
+
+fn number<T: std::str::FromStr>(name: &str, v: &str) -> Result<T, String> {
+    v.parse().map_err(|_| format!("{name}: {v} is not a valid number"))
+}
+
+fn solve(mut board: Board, args: &[String]) -> Result<(), String> {
+    let mut opt = Options::default();
+    let mut output = None;
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        if !["-o", "--seed", "--attempts", "--threads", "--margin"].contains(&a.as_str()) {
+            return Err(format!("unknown option {a}\n\n{HELP}"));
+        }
+        let v = it.next().ok_or(format!("{a} needs a value"))?;
+        match a.as_str() {
+            "-o" => output = Some(v),
+            "--seed" => opt.first_seed = number(a, v)?,
+            "--attempts" => opt.attempts = number(a, v)?,
+            "--threads" => opt.threads = number(a, v)?,
+            _ => opt.arrange.margin = number(a, v)?,
+        }
+    }
+    let t = std::time::Instant::now();
+    let seed = design(&mut board, &opt)?;
+    let m = board.measure();
+    eprintln!("{}: valid layout in {:.2} s (seed {seed}), {:.1} mm of track, {} vias", board.circuit.name, t.elapsed().as_secs_f64(), m.track_length_mm, m.vias);
+    let text = serde_json::to_string_pretty(&to_json(&board, Some(seed))).unwrap();
+    match output {
+        Some(f) => std::fs::write(f, text).map_err(|e| format!("{f}: {e}")),
+        None => Ok(println!("{text}")),
+    }
+}
+
+fn ops(mut board: Board) -> Result<(), String> {
+    let mut out = std::io::stdout().lock();
+    for line in std::io::stdin().lock().lines() {
+        let line = line.map_err(|e| e.to_string())?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        let reply = match serde_json::from_str::<Op>(&line) {
+            Ok(op) => serde_json::to_value(board.apply(&op)).unwrap(),
+            Err(e) => serde_json::json!({"ok": false, "error": format!("can't read this operation: {e}")}),
+        };
+        writeln!(out, "{reply}").and_then(|_| out.flush()).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+fn run() -> Result<(), String> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let [cmd, file, rest @ ..] = args.as_slice() else { return Err(HELP.into()) };
+    let text = std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?;
+    match cmd.as_str() {
+        "solve" => solve(Board::load(&text)?, rest),
+        "ops" => ops(Board::load(&text)?),
+        "check" => {
+            let v = from_json(&text)?.check();
+            println!("{}", serde_json::to_string_pretty(&v).unwrap());
+            if v.is_empty() { Ok(()) } else { Err(format!("{} rules broken", v.len())) }
+        }
+        _ => Err(HELP.into()),
+    }
+}
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("{e}");
+            ExitCode::FAILURE
+        }
+    }
+}

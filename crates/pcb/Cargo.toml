@@ -1,0 +1,11 @@
+[package]
+name = "pcb-engine"
+version.workspace = true
+edition.workspace = true
+description = "Describes circuit boards to the layout engine, and its answers as circuit boards"
+
+[dependencies]
+maths = { path = "../maths" }
+layout = { path = "../layout" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
