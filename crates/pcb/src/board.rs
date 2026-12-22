@@ -169,6 +169,7 @@ pub fn to_task(c: &Circuit) -> general::Task {
                     Edge::Top => general::Side::Top,
                     Edge::Bottom => general::Side::Bottom,
                 }),
+                links: vec![],
                 terminals: f.pads.iter().map(|d| general::Terminal {
                     at: P { x: d.x, y: d.y },
                     shape: d.local_shape(),
@@ -183,11 +184,14 @@ pub fn to_task(c: &Circuit) -> general::Task {
             general::Group {
                 min_width: (0..c.layers.len()).map(|l| r.width_for(n.current, c.is_outer(l))).collect(),
                 width: r.routed_width,
+                best_width: n.width,
                 weight: if easy { 0.2 } else { 1.0 },
             }
         }).collect(),
         attract: c.near.iter().map(|[a, b]| [pin(a), pin(b)]).collect(),
         fills: c.fills.iter().map(|f| (c.net_index(&f.net).unwrap(), c.layer_index(&f.layer).unwrap())).collect(),
+        exits: vec![],
+        later: vec![],
         couplings: c.couplings.iter().map(|q| (c.net_index(&q.nets[0]).unwrap(), c.net_index(&q.nets[1]).unwrap(), q.per_pf)).collect(),
     }
 }

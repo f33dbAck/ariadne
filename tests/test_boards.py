@@ -123,3 +123,11 @@ def test_flipped_part_lands_where_the_engine_says(designs, tmp_path):
             o["rot"] = 90
     _, r = judge(d, tmp_path)  # the exporter stops if any pad is misplaced
     assert not any("short" in e for e in r["kicad_errors"])
+
+
+def test_a_large_board_made_of_blocks_passes(tmp_path):
+    f, c = tmp_path / "uno.json", ROOT / "examples/uno/uno.json"
+    subprocess.run([ENGINE, "solve", c, "-o", f, "--attempts", "40", "--margin", "0.6", "--block-attempts", "16"], check=True)
+    rules, r = judge(json.loads(f.read_text()), tmp_path, json.loads(c.read_text()))
+    assert rules == set()
+    assert r["kicad_errors"] == [] and r["wiring"] == [] and r["files"] == []

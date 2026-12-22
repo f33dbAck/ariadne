@@ -8,7 +8,7 @@ import math
 import sys
 
 import pcbnew
-from import_footprints import load
+from import_footprints import SHAPES, library, load
 
 
 def nm(v):
@@ -61,6 +61,53 @@ def area(board, pts, layers):
     return z
 
 
+def line(owner, a, b, layer, width):
+    s = pcbnew.FP_SHAPE(owner, pcbnew.SHAPE_T_SEGMENT)
+    s.SetStart0(at(a))
+    s.SetEnd0(at(b))
+    s.SetLayer(layer)
+    s.SetWidth(nm(width))
+    s.SetDrawCoord()
+    owner.Add(s)
+
+
+def build(board, q):
+    """A footprint that KiCad's library lacks, from the circuit's own data."""
+    f = pcbnew.FOOTPRINT(board)
+    f.Value().SetLayer(pcbnew.F_Fab)
+    shapes = {v: k for k, v in SHAPES.items()}
+    through = any(d.get("drill") for d in q["pads"])
+    f.SetAttributes(pcbnew.FP_THROUGH_HOLE if through else pcbnew.FP_SMD)
+    for d in q["pads"]:
+        p = pcbnew.PAD(f)
+        p.SetNumber(d["num"])
+        p.SetShape(shapes[d["shape"]])
+        p.SetSize(pcbnew.VECTOR2I(nm(d["w"]), nm(d["h"])))
+        if d["shape"] == "roundrect":
+            p.SetRoundRectCornerRadius(nm(d["corner"]))
+        if d.get("drill"):
+            p.SetAttribute(pcbnew.PAD_ATTRIB_PTH)
+            p.SetLayerSet(pcbnew.PAD.PTHMask())
+            w, h = d.get("slot") or [d["drill"]] * 2
+            p.SetDrillShape(pcbnew.PAD_DRILL_SHAPE_CIRCLE if w == h else pcbnew.PAD_DRILL_SHAPE_OBLONG)
+            p.SetDrillSize(pcbnew.VECTOR2I(nm(w), nm(h)))
+        else:
+            p.SetAttribute(pcbnew.PAD_ATTRIB_SMD)
+            p.SetLayerSet(pcbnew.PAD.SMDMask())
+        p.SetPos0(at([d["x"], d["y"]]))
+        p.SetPosition(at([d["x"], d["y"]]))
+        p.SetOrientationDegrees(d.get("angle", 0))
+        f.Add(p)
+    for m in q.get("marks", []):
+        for a, b in zip(m["path"], m["path"][1:]):
+            line(f, a, b, pcbnew.F_SilkS, m["width"])
+    x0, y0, x1, y1 = q["courtyard"]
+    box = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
+    for a, b in zip(box, box[1:] + box[:1]):
+        line(f, a, b, pcbnew.F_CrtYd, 0.05)
+    return f
+
+
 def export(design, path):
     if design["format"] != "ariadne/1":
         sys.exit("unknown design format")
@@ -90,8 +137,8 @@ def export(design, path):
     pads = {(name, q["num"]): q for name, f in circuit["footprints"].items() for q in f["pads"]}
     for op in (o for o in ops if o["op"] == "place_part"):
         q = parts[op["ref"]]
-        f = load(q["footprint"])
         lib, name = q["footprint"].split(":")
+        f = load(q["footprint"]) if library(lib) else build(board, circuit["footprints"][q["footprint"]])
         f.SetFPID(pcbnew.LIB_ID(lib, name))
         f.SetReference(q["ref"])
         f.SetValue(q["value"])

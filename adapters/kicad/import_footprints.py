@@ -22,6 +22,10 @@ def mm(v):
     return round(pcbnew.ToMM(v), 6)
 
 
+def library(lib):
+    return os.path.isdir(f"{LIB}/{lib}.pretty")
+
+
 def load(name):
     lib, fp = name.split(":")
     f = pcbnew.FootprintLoad(f"{LIB}/{lib}.pretty", fp)
@@ -37,15 +41,15 @@ def convert(name):
         if p.GetShape() not in SHAPES:
             sys.exit(f"{name}: pad {p.GetNumber()} has a shape the engine doesn't support")
         d = p.GetDrillSize()
-        if d.x != d.y:
-            sys.exit(f"{name}: pad {p.GetNumber()} has a slotted hole, which isn't supported")
         pad = {"num": p.GetNumber(), "shape": SHAPES[p.GetShape()], "x": mm(p.GetPosition().x),
                "y": mm(p.GetPosition().y), "w": mm(p.GetSize().x), "h": mm(p.GetSize().y),
                "angle": p.GetOrientationDegrees()}
         if pad["shape"] == "roundrect":
             pad["corner"] = mm(p.GetRoundRectCornerRadius())
         if d.x:
-            pad["drill"] = mm(d.x)
+            pad["drill"] = mm(max(d.x, d.y))
+        if d.x != d.y:
+            pad["slot"] = [mm(d.x), mm(d.y)]
         pads.append(pad)
     marks = []
     for g in f.GraphicalItems():

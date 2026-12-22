@@ -32,6 +32,21 @@ To see what a layout does to a circuit's behaviour (needs ngspice):
 
 The first line only has to be run again when the circuit changes.
 
+## Large designs
+
+A circuit can name `blocks`: parts that are laid out on their own first and then
+placed as one piece. Blocks can be made of blocks. The solver works from the
+inside out, checks that every net that leaves a block can get out, and links the
+blocks last. It keeps the tracks inside a block unless one is in the way.
+Nets with a fill, such as ground, are linked at the end across the whole board.
+`examples/uno` is a board of 51 parts done this way:
+
+    target/release/ariadne solve examples/uno/uno.json --margin 0.6 --block-attempts 24 -o out/uno.json
+    target/release/ariadne solve examples/uno/uno.json --margin 0.6 --block-attempts 0 -o out/whole.json
+
+`docs/BLOCKS.md` compares the two. The second line ignores the blocks and lays everything out at once. `--margin` keeps
+more room between parts, which this board needs.
+
 ## Test
 
     cargo test
@@ -52,6 +67,12 @@ Known limits:
   fixed, or placed by an operation, on either side and at any angle.)
 - Routing uses a 0.1 mm grid, so gaps finer than that are not exploited.
 - Vias always go through the whole board.
+- Every net has the same smallest gap. Nets can ask for a `width`, which their
+  tracks get wherever there is room for it.
+- Fills are poured after routing, so the router also links filled nets by track.
+- Nothing knows about paired signals such as USB, matched lengths, or heat.
+- Parts in a block can't also be fixed or held at a board edge.
+- Only rectangular outlines without cut-outs can be shrunk.
 - Labels are placed last and don't affect the board's size. Beside a part where
   there is room, or else behind it on the back. A part's own printed marks may
   still run off a board edge.

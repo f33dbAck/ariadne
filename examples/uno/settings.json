@@ -1,0 +1,26 @@
+{
+ "name": "uno_r3_layout",
+ "library": "uno",
+ "room": 0.12,
+ "skip_packages": ["TP-SP", "FIDUCIA-MOUNT", "FRAME"],
+ "skip": [],
+ "fixed": ["IOL", "IOH", "AD", "POWER", "ICSP", "ICSP1", "X1", "X2", "RESET"],
+ "current": {"PWRIN": 1.0, "VIN": 1.0, "+5V": 0.5, "GND": 0.5, "XUSB": 0.5, "USBVCC": 0.5, "UGND": 0.5, "+3V3": 0.15},
+ "rules": {"track_width": 0.2, "routed_width": 0.2, "clearance": 0.2, "via_track_clearance": 0.254, "via_drill": 0.6, "via_diameter": 1.1, "edge_clearance": 0.6, "hole_to_hole": 0.3, "fill_clearance": 0.254, "fill_min_width": 0.254},
+ "fills": [{"net": "GND", "layer": "F.Cu"}, {"net": "GND", "layer": "B.Cu"}],
+ "near": [["C6.2", "ZU4.7"], ["C7.1", "U3.4"], ["C2.2", "U5.8"], ["C10.2", "ZU4.20"], ["C4.2", "ZU4.21"], ["C8.1", "U3.27"], ["C1.2", "U2.1"]],
+ "blocks": [
+  {"name": "processor", "parts": ["ZU4", "C6", "C10", "L2", "C4"], "blocks": [
+   {"name": "processor clock", "parts": ["Y2", "R2"]}]},
+  {"name": "usb bridge", "parts": ["U3", "C7", "C8", "RN3"], "blocks": [
+   {"name": "bridge clock", "parts": ["Y1", "R1", "C9", "C11"]}]},
+  {"name": "usb entry", "parts": ["Z1", "Z2", "L1", "GROUND"]},
+  {"name": "power", "blocks": [
+   {"name": "5 V", "parts": ["D1", "U1", "PC1", "PC2"]},
+   {"name": "3.3 V", "parts": ["U2", "C1", "C3"]}]},
+  {"name": "power switch", "parts": ["U5", "C2", "T1", "F1"]},
+  {"name": "reset", "parts": ["C5", "RESET-EN", "D2"]},
+  {"name": "lights", "parts": ["RN2", "L", "RX", "TX"]},
+  {"name": "power light", "parts": ["RN4", "ON"]}
+ ]
+}

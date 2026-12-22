@@ -1,11 +1,14 @@
 //! From circuit to finished board.
 use crate::board::{Board, Op};
+use crate::circuit::{Block, Circuit};
 use layout::arrange::{ArrangeOptions, Shuffle};
 use layout::compact::{CompactError, Compactor, Prices, Progress};
 use layout::coupling::coupling;
 use layout::route::{Negotiated, RouteError, RouteOptions};
+use layout::nest::{Cluster, Nest};
 use layout::solve::{Failure, Solver};
-use maths::graph::AStar;
+use layout::widen::widen;
+use maths::graph::Buckets;
 use serde_json::{json, Value};
 
 pub const FORMAT: &str = "ariadne/1";
@@ -22,6 +25,8 @@ pub struct Options {
     pub harm_price: f64,
     pub arrange: ArrangeOptions,
     pub route: RouteOptions,
+    /// Tries for each of the circuit's blocks; 0 lays everything out at once.
+    pub block_attempts: u64,
 }
 impl Default for Options {
     fn default() -> Self {
@@ -33,7 +38,8 @@ impl Default for Options {
             purpose: Purpose::Batch,
             harm_price: 0.0,
             arrange: ArrangeOptions { steps: 200_000, grid: 0.1, crossing_cost: 5.0 },
-            route: RouteOptions { grid: 0.1, joint_cost: 2.0, tries_per_group: 30 },
+            route: RouteOptions { grid: 0.1, joint_cost: 2.0, tries_per_group: 8 },
+            block_attempts: 160,
         }
     }
 }
@@ -42,8 +48,40 @@ fn solver(opt: &Options) -> Solver {
     Solver {
         margin: opt.margin,
         arranger: Box::new(Shuffle { options: opt.arrange }),
-        router: Box::new(Negotiated::<AStar>::new(opt.route)),
+        router: Box::new(Negotiated::<Buckets>::new(opt.route)),
     }
+}
+
+/// Lays out the circuit's blocks, each on its own, as small as it can.
+fn nest(b: &Board, opt: &Options) -> Result<Nest, String> {
+    let c = &b.circuit;
+    fn cluster(c: &Circuit, b: &Block) -> Cluster {
+        Cluster {
+            bodies: b.parts.iter().map(|n| c.parts.iter().position(|q| q.r#ref == *n).expect("validated part")).collect(),
+            inner: b.blocks.iter().map(|q| cluster(c, q)).collect(),
+        }
+    }
+    let blocks: &[Block] = if opt.block_attempts > 0 { &c.blocks } else { &[] };
+    let clusters: Vec<Cluster> = blocks.iter().map(|q| cluster(c, q)).collect();
+    let how = Compactor {
+        solver: solver(&Options { arrange: ArrangeOptions { steps: opt.arrange.steps.min(80_000), ..opt.arrange }, ..*opt }),
+        prices: Purpose::Batch.prices(opt.harm_price),
+        grid: opt.arrange.grid,
+        keep_space: false,
+        tries: opt.block_attempts,
+        extra_tries: 7 * opt.block_attempts,
+        threads: opt.threads,
+        first_seed: opt.first_seed,
+    };
+    Nest::new(&b.layout, &clusters, &how).map_err(|e| {
+        let mut list = blocks;
+        let mut names = vec![];
+        for &k in &e.0 {
+            names.push(list[k].name.clone());
+            list = &list[k].blocks;
+        }
+        format!("no valid layout found for block {}", names.join(", in it "))
+    })
 }
 
 /// What "cheap" means. The figures are equivalent areas in mm2; only their
@@ -84,15 +122,18 @@ pub fn shrink(b: &mut Board, opt: &Options, progress: impl FnMut(&Progress)) -> 
         grid: opt.arrange.grid,
         keep_space: opt.purpose == Purpose::Prototype,
         tries: opt.attempts,
+        extra_tries: 0,
         threads: opt.threads,
         first_seed: opt.first_seed,
     };
-    let l = c.run(&start.layout, progress).map_err(|e| match e {
+    let n = nest(&start, opt)?;
+    let l = c.run(&n.layout, progress).map_err(|e| match e {
         CompactError::OddSpace => "only a rectangular outline without cut-outs can be shrunk".to_string(),
         CompactError::NothingFound => "no valid layout found".to_string(),
     })?;
     b.circuit.outline.points = l.task.space.boundary.iter().map(|&q| q.into()).collect();
-    b.layout = l;
+    b.layout = n.open(&l);
+    widen(&mut b.layout);
     Ok(())
 }
 
@@ -106,38 +147,57 @@ pub fn stray(b: &Board, step: f64) -> Value {
     v.iter().map(|&(i, j, c)| json!({"nets": [name(i), name(j)], "pf": (c * 1e5).round() / 1e5})).collect()
 }
 
+/// Tries with one set of blocks before the blocks are laid out afresh.
+const TRIES_PER_SET: u64 = 8;
+
 /// Fills in the board and returns the seed that worked.
 pub fn design(b: &mut Board, opt: &Options) -> Result<u64, String> {
     let solver = solver(opt);
-    let seeds = opt.first_seed..opt.first_seed + opt.attempts.max(1);
-    match solver.solve(&b.layout, seeds, opt.threads) {
-        Ok(s) => {
-            b.layout = s.layout;
-            Ok(s.seed)
-        }
-        Err(failed) => {
-            let mut why: Vec<(String, usize)> = vec![];
-            for (_, f) in &failed {
-                let text = explain(b, f);
-                match why.iter_mut().find(|w| w.0 == text) {
-                    Some(w) => w.1 += 1,
-                    None => why.push((text, 1)),
+    let end = opt.first_seed + opt.attempts.max(1);
+    let in_blocks = opt.block_attempts > 0 && !b.circuit.blocks.is_empty();
+    let mut why: Vec<(String, u64)> = vec![];
+    let mut note = |text: String, tries: u64| match why.iter_mut().find(|w| w.0 == text) {
+        Some(w) => w.1 += tries,
+        None => why.push((text, tries)),
+    };
+    let mut from = opt.first_seed;
+    while from < end {
+        let to = if in_blocks { end.min(from + TRIES_PER_SET) } else { end };
+        let seeds = from..to;
+        from = to;
+        let n = match nest(b, &Options { first_seed: seeds.start, ..*opt }) {
+            Ok(n) => n,
+            Err(e) => {
+                note(e, seeds.end - seeds.start);
+                continue;
+            }
+        };
+        match solver.solve(&n.layout, seeds, opt.threads) {
+            Ok(s) => {
+                b.layout = n.open(&s.layout);
+                widen(&mut b.layout);
+                return Ok(s.seed);
+            }
+            Err(failed) => {
+                for (_, f) in &failed {
+                    note(explain(b, &n, f), 1);
                 }
             }
-            why.sort_by_key(|w| std::cmp::Reverse(w.1));
-            let lines: Vec<String> = why.iter().map(|(t, n)| format!("  {n} of {} tries: {t}", failed.len())).collect();
-            Err(format!("no valid layout found\n{}", lines.join("\n")))
         }
     }
+    why.sort_by_key(|w| std::cmp::Reverse(w.1));
+    let lines: Vec<String> = why.iter().map(|(t, n)| format!("  {n} of {} tries: {t}", opt.attempts.max(1))).collect();
+    Err(format!("no valid layout found\n{}", lines.join("\n")))
 }
 
-fn explain(b: &Board, f: &Failure) -> String {
+fn explain(b: &Board, n: &Nest, f: &Failure) -> String {
     match f {
         Failure::DoesNotFit => "the parts don't fit on the board without overlapping".into(),
         Failure::Route(RouteError::StillConflicting { tries }) => format!("tracks still conflict after {tries} tries"),
         Failure::Route(RouteError::Unreachable { group, body, terminal }) => {
-            let part = &b.circuit.parts[*body];
-            let pad = &b.circuit.footprints[&part.footprint].pads[*terminal].num;
+            let (body, terminal) = n.origin(*body, *terminal);
+            let part = &b.circuit.parts[body];
+            let pad = &b.circuit.footprints[&part.footprint].pads[terminal].num;
             format!("no track for {} fits through to {}.{pad}", b.circuit.nets[*group].name, part.r#ref)
         }
         // Item ids belong to the failed layout, so only the rule is named.

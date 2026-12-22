@@ -113,6 +113,86 @@ impl ShortestPath for Dijkstra {
     }
 }
 
+/// A* with a list of buckets in place of a sorted queue (Dial 1969, "Algorithm
+/// 360: Shortest-path forest with topological ordering"). Nodes less than a
+/// quarter of a unit of cost apart may be taken out of order, so a path can cost
+/// that much more than the cheapest. On large grids it is much faster.
+#[derive(Default)]
+pub struct Buckets {
+    cost: Vec<f32>,
+    from: Vec<u32>,
+    stamp: Vec<u32>,
+    now: u32,
+    lists: Vec<Vec<(u32, f32)>>,
+}
+const PER_UNIT: f32 = 4.0;
+/// Everything dearer than this many lists can hold goes to one sorted queue.
+const LISTS: usize = 1 << 17;
+
+impl ShortestPath for Buckets {
+    fn find<G: Graph>(&mut self, g: &G, starts: &[usize]) -> Option<(Vec<usize>, f32)> {
+        assert!(g.nodes() < NONE as usize);
+        if self.cost.len() < g.nodes() || self.now == u32::MAX {
+            *self = Buckets { cost: vec![0.0; g.nodes()], from: vec![NONE; g.nodes()], stamp: vec![0; g.nodes()], ..Default::default() };
+        }
+        self.now += 1;
+        self.lists.iter_mut().for_each(|l| l.clear());
+        let Buckets { cost, from, stamp, now, lists } = self;
+        let mut far: BinaryHeap<Entry> = BinaryHeap::new();
+        let put = |lists: &mut Vec<Vec<(u32, f32)>>, far: &mut BinaryHeap<Entry>, guess: f32, c: f32, n: usize| {
+            let k = (guess * PER_UNIT) as usize;
+            if k >= LISTS {
+                far.push(Entry(guess, c, n as u32));
+                return;
+            }
+            if lists.len() <= k {
+                lists.resize_with(k + 1, Vec::new);
+            }
+            lists[k].push((n as u32, c));
+        };
+        for &s in starts {
+            (cost[s], from[s], stamp[s]) = (0.0, NONE, *now);
+            put(lists, &mut far, g.estimate(s), 0.0, s);
+        }
+        let mut at = 0;
+        loop {
+            let (n, c) = loop {
+                if at < lists.len() {
+                    match lists[at].pop() {
+                        Some(e) => break e,
+                        None => at += 1,
+                    }
+                } else {
+                    let Entry(_, c, n) = far.pop()?;
+                    break (n, c);
+                }
+            };
+            let k = n as usize;
+            if c > cost[k] {
+                continue; // a cheaper way here was found meanwhile
+            }
+            if g.is_goal(k) {
+                let mut path = vec![k];
+                let mut q = from[k];
+                while q != NONE {
+                    path.push(q as usize);
+                    q = from[q as usize];
+                }
+                path.reverse();
+                return Some((path, c));
+            }
+            g.edges(k, |to, w| {
+                let nc = c + w;
+                if stamp[to] != *now || nc < cost[to] {
+                    (cost[to], from[to], stamp[to]) = (nc, n, *now);
+                    // Rounding must not put a node in a list already passed.
+                    put(lists, &mut far, (nc + g.estimate(to)).max(at as f32 / PER_UNIT), nc, to);
+                }
+            });
+        }
+    }
+}
+
 /// Keeps track of which things have been joined together (Tarjan 1975).
 pub struct DisjointSets(Vec<usize>);
 impl DisjointSets {
@@ -204,6 +284,23 @@ mod tests {
             assert_eq!(c, d.find(&m, &s).unwrap().1);
             assert!(s.contains(&p[0]) && *p.last().unwrap() == m.goal);
             assert_eq!(c, p[1..].iter().map(|&n| m.cost[n]).sum::<f32>());
+        }
+    }
+
+    #[test]
+    fn buckets_are_almost_as_cheap() {
+        let mut rng = Rng::new(9);
+        let (mut a, mut d) = (Buckets::default(), Dijkstra::default());
+        // Costs of 3000 a step run past the lists and into the sorted queue.
+        for dear in [8, 3000].repeat(100) {
+            let w = 5 + rng.below(30);
+            let cost = (0..w * w).map(|_| 1.0 + rng.below(dear) as f32 + rng.f() as f32).collect();
+            let m = Maze { w, cost, goal: rng.below(w * w) };
+            let s = [rng.below(w * w), rng.below(w * w)];
+            let (p, c) = a.find(&m, &s).unwrap();
+            let best = d.find(&m, &s).unwrap().1;
+            assert!(c >= best * 0.9999 && c <= best * 1.0001 + 0.25, "{c} {best}");
+            assert!(s.contains(&p[0]) && *p.last().unwrap() == m.goal);
         }
     }
 

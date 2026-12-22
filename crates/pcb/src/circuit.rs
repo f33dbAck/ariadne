@@ -117,9 +117,12 @@ pub struct Pad {
     /// Corner radius for `roundrect`.
     #[serde(default)]
     pub corner: f64,
-    /// Hole diameter; 0 for a surface pad.
+    /// Hole diameter; 0 for a surface pad. The longer side of a slot.
     #[serde(default)]
     pub drill: f64,
+    /// Width and height of a slot, turned along with the pad.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slot: Option<[f64; 2]>,
 }
 impl Pad {
     /// Copper outline in the footprint's own coordinates.
@@ -211,8 +214,27 @@ pub struct Net {
     pub name: String,
     #[serde(default)]
     pub current: f64,
+    /// Tracks are widened up to this where there is room.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub width: f64,
     /// "R1.2" means pad 2 of part R1.
     pub pins: Vec<String>,
+}
+
+fn is_zero(v: &f64) -> bool {
+    *v == 0.0
+}
+
+/// Parts that are laid out on their own first, and then placed as one piece.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Block {
+    pub name: String,
+    #[serde(default)]
+    pub parts: Vec<String>,
+    /// Blocks can be made of blocks, to any depth.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocks: Vec<Block>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -243,6 +265,8 @@ pub struct Circuit {
     /// How much stray capacitance between two nets hurts, from a simulation.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub couplings: Vec<Coupling>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocks: Vec<Block>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -354,6 +378,23 @@ impl Circuit {
         for q in self.near.iter().flatten() {
             if !pins.contains(q) {
                 return Err(format!("near uses {q}, which doesn't exist"));
+            }
+        }
+        let mut taken = HashSet::new();
+        let mut todo: Vec<&Block> = self.blocks.iter().collect();
+        while let Some(b) = todo.pop() {
+            todo.extend(&b.blocks);
+            if b.parts.is_empty() && b.blocks.is_empty() {
+                return Err(format!("block {} is empty", b.name));
+            }
+            for name in &b.parts {
+                let q = self.parts.iter().find(|q| q.r#ref == *name).ok_or(format!("block {} uses unknown part {name}", b.name))?;
+                if q.fixed.is_some() || q.edge.is_some() {
+                    return Err(format!("{name} has a set place on the board, so it can't be in block {}", b.name));
+                }
+                if !taken.insert(name) {
+                    return Err(format!("part {name} is in more than one block"));
+                }
             }
         }
         Ok(())

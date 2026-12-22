@@ -48,18 +48,23 @@ enum Kind {
     Joint,
 }
 
-struct Thing {
+pub(crate) struct Thing {
     kind: Kind,
     what: What,
-    group: Option<usize>,
-    sheet: Option<usize>,
-    shape: Shape,
-    bbox: Bbox,
+    pub group: Option<usize>,
+    pub sheet: Option<usize>,
+    pub shape: Shape,
+    pub bbox: Bbox,
     at: P,
     hole: f64,
 }
+impl Thing {
+    pub fn is_joint(&self) -> bool {
+        self.kind == Kind::Joint
+    }
+}
 
-fn things(l: &Layout) -> Vec<Thing> {
+pub(crate) fn things(l: &Layout) -> Vec<Thing> {
     let lim = &l.task.limits;
     let mut v: Vec<Thing> = l.placed().into_iter().map(|t| Thing {
         kind: Kind::Terminal,
@@ -135,7 +140,9 @@ pub fn check(l: &Layout) -> Vec<Issue> {
     }
     let block = |id: &u32| Some(What::Item(*id));
     for (k, (i, face, mid, s)) in rooms.iter().enumerate() {
-        if !inside(*mid) || rings.iter().any(|e| s.gap(e) <= 0.0) {
+        // Whoever fixed a body also chose what holes are beneath it.
+        let edges = if task.bodies[*i].fixed.is_some() { &rings[..1] } else { &rings[..] };
+        if !inside(*mid) || edges.iter().any(|e| s.gap(e) <= 0.0) {
             add(Rule::OutsideSpace, What::Body(*i), None, Some(*mid), None);
         }
         if let Some(side) = task.bodies[*i].against {
@@ -227,7 +234,7 @@ pub fn check(l: &Layout) -> Vec<Issue> {
     }
     let mut anchor: HashMap<usize, usize> = HashMap::new();
     for (i, q) in c.iter().enumerate() {
-        if let (Kind::Terminal, Some(g)) = (q.kind, q.group) {
+        if let (Kind::Terminal, Some(g)) = (q.kind, q.group.filter(|g| !task.later.contains(g))) {
             let k = *anchor.entry(g).or_insert(i);
             if !sets.joined(k, i) {
                 add(Rule::NotLinked, q.what, Some(c[k].what), Some(q.at), None);

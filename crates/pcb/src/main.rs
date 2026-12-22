@@ -6,8 +6,10 @@ use std::process::ExitCode;
 const HELP: &str = "ariadne: calculates a circuit board layout from a circuit
 
   ariadne solve CIRCUIT.json [-o DESIGN.json] [--seed N] [--attempts N] [--threads N]
-                                [--margin MM] [--steps N]
+                                [--margin MM] [--steps N] [--block-attempts N]
       Places and routes the circuit. Exits with 1 if no valid layout is found.
+      The circuit's blocks are laid out first, each in its own N tries, and then
+      placed as single pieces. --block-attempts 0 lays everything out at once.
   ariadne shrink CIRCUIT.json [same options] [--for batch|prototype] [--harm-price X]
       Also makes the board as small and cheap as it can, treating the outline
       as the largest size allowed. More attempts give better boards.
@@ -38,7 +40,7 @@ fn solve(mut board: Board, args: &[String], small: bool) -> Result<(), String> {
     let mut output = None;
     let mut it = args.iter();
     while let Some(a) = it.next() {
-        if !["-o", "--seed", "--attempts", "--threads", "--margin", "--steps", "--for", "--harm-price"].contains(&a.as_str()) {
+        if !["-o", "--seed", "--attempts", "--threads", "--margin", "--steps", "--for", "--harm-price", "--block-attempts"].contains(&a.as_str()) {
             return Err(format!("unknown option {a}\n\n{HELP}"));
         }
         let v = it.next().ok_or(format!("{a} needs a value"))?;
@@ -48,6 +50,7 @@ fn solve(mut board: Board, args: &[String], small: bool) -> Result<(), String> {
             "--attempts" => opt.attempts = number(a, v)?,
             "--threads" => opt.threads = number(a, v)?,
             "--harm-price" => opt.harm_price = number(a, v)?,
+            "--block-attempts" => opt.block_attempts = number(a, v)?,
             "--for" => {
                 opt.purpose = match v.as_str() {
                     "batch" => Purpose::Batch,

@@ -12,12 +12,16 @@ See `examples/*.json`. Fields: `name`, `layers` (top to bottom; `kind` is
 `signal`, or `plane` with a `net`), `outline` (`points`, `cutouts`), `parts`
 (`ref`, `footprint`, `value`, optional `fixed` position,
 or an `edge` the part must sit at: `left`, `right`, `top` or `bottom`), `nets` (`name`,
-`current` in amps, `pins` such as `"R1.2"`), `footprints` (pads, the room a
+`current` in amps, optional `width` that tracks get where there is room, `pins` such as `"R1.2"`), `footprints` (pads, the room a
 part needs, and the `marks` it prints), and optionally `rules`, `near` (pairs of pins to keep close) and
 `fills`, and `couplings`: pairs of nets with `per_pf`, the harm that 1 pF between
 them does, in any unit and with a sign. Adapters can fill these in;
 `adapters/ngspice` uses the frequency shift in %. Unknown fields are
 refused, so spelling mistakes don't pass silently.
+
+`blocks` lists parts to lay out on their own first, for example
+`{"name": "power", "parts": ["U1", "C1"], "blocks": [...]}`. A pad's `drill` is the
+longer side of its hole; `slot` gives both sides if it isn't round.
 
 ## Design
 

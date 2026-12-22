@@ -4,7 +4,7 @@
 //! VLSI-Inspired PCB Placement with GPU Acceleration" (ISPD), which found it
 //! makes layouts easier to route.
 use crate::model::*;
-use maths::geom::{crosses, in_polygon, p, poly_area, ring, Bbox, Shape, P};
+use maths::geom::{crosses, in_polygon, p, poly_area, Bbox, P};
 use maths::graph::spanning_tree;
 use maths::minimise::{Annealing, Energy, Minimiser};
 use maths::rng::Rng;
@@ -65,6 +65,32 @@ struct Net {
     counts_crossings: bool,
 }
 
+#[derive(Clone)]
+struct Links {
+    lines: Vec<(P, P)>,
+    around: Bbox,
+}
+impl Default for Links {
+    fn default() -> Self {
+        Links { lines: vec![], around: Bbox::of(&[]) }
+    }
+}
+/// How often two sets of links cross.
+fn crossings(a: &Links, b: &Links) -> usize {
+    let apart = |a: &Bbox, b: &Bbox| a.x0 > b.x1 || b.x0 > a.x1 || a.y0 > b.y1 || b.y0 > a.y1;
+    if apart(&a.around, &b.around) {
+        return 0;
+    }
+    let mut n = 0;
+    for s in &a.lines {
+        let q = Bbox { x0: s.0.x.min(s.1.x), y0: s.0.y.min(s.1.y), x1: s.0.x.max(s.1.x), y1: s.0.y.max(s.1.y) };
+        if !apart(&q, &b.around) {
+            n += b.lines.iter().filter(|t| t.0.x.max(t.1.x) >= q.x0 && t.0.x.min(t.1.x) <= q.x1 && t.0.y.max(t.1.y) >= q.y0 && t.0.y.min(t.1.y) <= q.y1 && crosses(s.0, s.1, t.0, t.1)).count();
+        }
+    }
+    n
+}
+
 struct Search {
     /// Room of each body for each quarter turn, margin included.
     rooms: Vec<[Bbox; 4]>,
@@ -87,10 +113,10 @@ struct Search {
     turn: Vec<usize>,
     now: Vec<Bbox>,
     /// Straight links that stand in for the paths of each net.
-    links: Vec<Vec<(P, P)>>,
+    links: Vec<Links>,
     old_poses: Vec<(usize, Pose)>,
-    old_links: Vec<(usize, Vec<(P, P)>)>,
-    spare: Vec<Vec<(P, P)>>,
+    old_links: Vec<(usize, Links)>,
+    spare: Vec<Links>,
     points: Vec<P>,
 }
 
@@ -99,6 +125,20 @@ fn turns(q: P) -> [P; 4] {
 }
 fn quarter(pose: &Pose) -> usize {
     (pose.rot.rem_euclid(360.0) / 90.0).round() as usize % 4
+}
+
+/// Whether a side of the polygon touches the box or lies in it.
+fn meets(b: &Bbox, poly: &[P]) -> bool {
+    (0..poly.len()).any(|i| {
+        let (s, t) = (poly[i], poly[(i + 1) % poly.len()]);
+        if s.x.min(t.x) > b.x1 || s.x.max(t.x) < b.x0 || s.y.min(t.y) > b.y1 || s.y.max(t.y) < b.y0 {
+            return false;
+        }
+        // Their boxes meet, so they miss only if all corners are on one side.
+        let side = |x: f64, y: f64| (t.x - s.x) * (y - s.y) - (t.y - s.y) * (x - s.x);
+        let k = [side(b.x0, b.y0), side(b.x1, b.y0), side(b.x1, b.y1), side(b.x0, b.y1)];
+        !(k.iter().all(|&v| v > 0.0) || k.iter().all(|&v| v < 0.0))
+    })
 }
 
 impl Search {
@@ -147,7 +187,7 @@ impl Search {
             rooms,
             fixed: task.bodies.iter().map(|b| b.fixed.is_some()).collect(),
             free: (0..task.bodies.len()).filter(|&i| task.bodies[i].fixed.is_none()).collect(),
-            links: vec![vec![]; nets.len()],
+            links: vec![Links::default(); nets.len()],
             nets,
             nets_of,
             board,
@@ -179,7 +219,8 @@ impl Search {
             let q = &self.poses[*b];
             self.points.push(at[self.turn[*b]].add(p(q.x, q.y)));
         }
-        spanning_tree(&self.points, &mut self.links[k]);
+        spanning_tree(&self.points, &mut self.links[k].lines);
+        self.links[k].around = Bbox::of(&self.points);
     }
 
     /// Brings what is kept about a body up to date with its pose.
@@ -199,7 +240,7 @@ impl Search {
         let a = self.room(i);
         let hair = 1e-6;
         let mut t = 0.0;
-        for j in (0..self.poses.len()).filter(|&j| j != i) {
+        for j in (0..self.poses.len()).filter(|&j| j != i && self.poses[j].flipped == self.poses[i].flipped) {
             let b = self.room(j);
             let (dx, dy) = (a.x1.min(b.x1) - a.x0.max(b.x0), a.y1.min(b.y1) - a.y0.max(b.y0));
             if dx > hair && dy > hair {
@@ -209,14 +250,12 @@ impl Search {
         if !self.fixed[i] && self.area_price.is_none() {
             let o = &self.board;
             t += [o.x0 - a.x0, a.x1 - o.x1, o.y0 - a.y0, a.y1 - o.y1].iter().filter(|&&d| d > hair).map(|d| d + 0.5).sum::<f64>();
-            let c = [p(a.x0, a.y0), p(a.x1, a.y0), p(a.x1, a.y1), p(a.x0, a.y1)];
-            if self.odd_boundary.as_ref().is_some_and(|o| !in_polygon(o, c[0]) || Shape::polygon(&c).gap(&ring(o)) <= 0.0) {
+            if self.odd_boundary.as_ref().is_some_and(|o| !in_polygon(o, p(a.x0, a.y0)) || meets(&a, o)) {
                 t += 5.0;
             }
         }
         if !self.fixed[i] {
-            let c = [p(a.x0, a.y0), p(a.x1, a.y0), p(a.x1, a.y1), p(a.x0, a.y1)];
-            t += 5.0 * self.barred.iter().filter(|h| Shape::polygon(&c).gap(&Shape::polygon(h)) <= 0.0).count() as f64;
+            t += 5.0 * self.barred.iter().filter(|h| meets(&a, h) || in_polygon(h, p(a.x0, a.y0))).count() as f64;
         }
         t
     }
@@ -264,7 +303,7 @@ impl Search {
     fn energy(&self, bodies: &[usize], nets: &[usize]) -> f64 {
         let mut e: f64 = bodies.iter().map(|&b| self.push * self.clash(b)).sum();
         for &k in nets {
-            e += self.nets[k].weight * self.links[k].iter().map(|(a, b)| a.dist(*b)).sum::<f64>();
+            e += self.nets[k].weight * self.links[k].lines.iter().map(|(a, b)| a.dist(*b)).sum::<f64>();
             if !self.nets[k].counts_crossings {
                 continue;
             }
@@ -273,11 +312,7 @@ impl Search {
                 if m == k || !self.nets[m].counts_crossings || (m < k && nets.contains(&m)) {
                     continue;
                 }
-                let mut n = 0;
-                for s in &self.links[k] {
-                    let (x0, x1) = (s.0.x.min(s.1.x), s.0.x.max(s.1.x));
-                    n += self.links[m].iter().filter(|t| t.0.x.max(t.1.x) >= x0 && t.0.x.min(t.1.x) <= x1 && crosses(s.0, s.1, t.0, t.1)).count();
-                }
+                let n = crossings(&self.links[k], &self.links[m]);
                 e += self.crossing_cost * n as f64;
             }
         }

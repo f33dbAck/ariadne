@@ -1,4 +1,5 @@
 use ariadne::board::{Board, Op, Reply};
+use ariadne::circuit::{Block, Circuit};
 use ariadne::design::{design, from_json, shrink, stray, to_json, Options, Purpose};
 
 fn tiny() -> Board {
@@ -187,4 +188,23 @@ fn labels_can_be_placed_checked_and_moved() {
     assert!(!op(&mut b, r#"{"op":"place_label","ref":"R1","x":1,"y":1}"#).ok);
     assert!(op(&mut b, r#"{"op":"undo"}"#).ok);
     assert_eq!(b.labels.len(), 5);
+}
+
+#[test]
+fn blocks_are_checked_and_laid_out_together() {
+    let mut c: Circuit = Circuit::parse(include_str!("../../../examples/filter_2layer.json")).unwrap();
+    let block = |name: &str, parts: &[&str], blocks: Vec<Block>| Block { name: name.into(), parts: parts.iter().map(|q| q.to_string()).collect(), blocks };
+    for (parts, why) in [(vec!["R99"], "unknown part"), (vec!["J1"], "set place"), (vec![], "empty"), (vec!["R1", "R1"], "more than one")] {
+        c.blocks = vec![block("a", &parts, vec![])];
+        assert!(c.validate().unwrap_err().contains(why), "{parts:?}");
+    }
+    c.blocks = vec![block("stage", &["R1", "R2", "R3", "C1", "C2"], vec![block("amplifier", &["U1", "C4"], vec![])]), block("reference", &["R4", "R5", "C3"], vec![])];
+    let mut b = Board::new(c);
+    let opt = Options { block_attempts: 32, ..Default::default() };
+    design(&mut b, &opt).unwrap();
+    assert!(b.check().is_empty(), "{:?}", b.check());
+    // The amplifier's capacitor stayed beside it.
+    let at = |name: &str| b.layout.poses[b.circuit.parts.iter().position(|q| q.r#ref == name).unwrap()].unwrap();
+    let (u, k) = (at("U1"), at("C4"));
+    assert!((u.x - k.x).hypot(u.y - k.y) < 6.0);
 }

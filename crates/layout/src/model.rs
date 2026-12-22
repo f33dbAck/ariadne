@@ -63,6 +63,13 @@ impl Pose {
         let q = if self.flipped { p(-q.x, q.y) } else { q };
         q.rot(self.rot).add(p(self.x, self.y))
     }
+
+    /// The pose of something that has the pose `inner` within this one.
+    pub fn then(&self, inner: &Pose) -> Pose {
+        assert!(!self.flipped, "a body made of others can't be flipped");
+        let at = self.apply(p(inner.x, inner.y));
+        Pose { x: at.x, y: at.y, rot: (self.rot + inner.rot).rem_euclid(360.0), flipped: inner.flipped }
+    }
 }
 
 /// A side of the space; `Top` is the one with the smallest y.
@@ -93,6 +100,10 @@ pub struct Body {
     pub fixed: Option<Pose>,
     /// The side of the space this body must sit at.
     pub against: Option<Side>,
+    /// Paths and joints that already link some of the terminals, relative to
+    /// the body. They move and turn with it, and the router keeps them where
+    /// it can.
+    pub links: Vec<Item>,
 }
 
 #[derive(Clone, Debug)]
@@ -101,6 +112,8 @@ pub struct Group {
     pub min_width: Vec<f64>,
     /// Width the router uses.
     pub width: f64,
+    /// Finished paths are widened up to this where there is room.
+    pub best_width: f64,
     /// How much its length counts when arranging bodies.
     pub weight: f64,
 }
@@ -116,6 +129,12 @@ pub struct Task {
     pub attract: Vec<[(usize, usize); 2]>,
     /// (group, sheet) to fill after routing.
     pub fills: Vec<(usize, usize)>,
+    /// Groups that go on outside the space. The router makes sure that they can
+    /// all reach the boundary at the same time, but leaves the way out open.
+    pub exits: Vec<usize>,
+    /// Groups that are linked later, by a fill. For now each terminal only
+    /// needs a free way to a spot for a joint, or to the boundary.
+    pub later: Vec<usize>,
     /// Groups that should not influence each other: (group, group, harm per pF
     /// between them). Harm adds up with its sign, so effects can cancel.
     pub couplings: Vec<(usize, usize, f64)>,
@@ -142,6 +161,19 @@ pub enum Item {
     Joint { group: usize, at: P },
     Fill { group: usize, sheet: usize, region: Option<Vec<P>> },
     Block { region: Vec<P>, sheets: Vec<usize>, blocks: Blocks },
+}
+
+impl Item {
+    /// The same item under a pose. Fills and blocked regions don't move.
+    pub fn posed(&self, q: &Pose) -> Item {
+        match self {
+            Item::Path { group, sheet, width, points } => {
+                Item::Path { group: *group, sheet: *sheet, width: *width, points: points.iter().map(|&a| q.apply(a)).collect() }
+            }
+            Item::Joint { group, at } => Item::Joint { group: *group, at: q.apply(*at) },
+            other => other.clone(),
+        }
+    }
 }
 
 /// A task together with the answer so far.

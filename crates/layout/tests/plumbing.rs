@@ -2,7 +2,9 @@
 //! taps with pipes, in metres, on the two floors of a building with a stairwell.
 use layout::arrange::{ArrangeOptions, Shuffle};
 use layout::check::{check, Rule};
+use layout::compact::{Compactor, Prices};
 use layout::model::*;
+use layout::nest::{Cluster, Nest};
 use layout::route::{Negotiated, RouteOptions};
 use layout::solve::Solver;
 use maths::geom::{p, Shape};
@@ -10,7 +12,7 @@ use maths::graph::{AStar, Dijkstra, ShortestPath};
 
 fn building() -> Task {
     let port = |x, group| Terminal { at: p(x, 0.0), shape: Shape::disc(p(x, 0.0), 0.3), hole_radius: 0.0, group: Some(group) };
-    let machine = |a, b, fixed| Body { room: [-1.5, -0.8, 1.5, 0.8], terminals: vec![port(-1.0, a), port(1.0, b)], fixed, against: None };
+    let machine = |a, b, fixed| Body { room: [-1.5, -0.8, 1.5, 0.8], terminals: vec![port(-1.0, a), port(1.0, b)], fixed, against: None, links: vec![] };
     let at = |x, y| Some(Pose { x, y, rot: 0.0, flipped: false });
     let upstairs = |x, y| Some(Pose { x, y, rot: 0.0, flipped: true });
     Task {
@@ -22,9 +24,11 @@ fn building() -> Task {
         },
         limits: Limits { gap: 0.2, joint_path_gap: 0.2, joint_radius: 0.3, joint_hole_radius: 0.2, hole_gap: 0.3, edge_gap: 0.2, side_reach: 0.5, fill_gap: 0.2, fill_min_width: 0.25 },
         bodies: vec![machine(0, 1, at(3., 2.)), machine(1, 0, at(17., 3.)), machine(0, 1, upstairs(5., 12.)), machine(2, 2, None), machine(2, 0, None)],
-        groups: vec![Group { min_width: vec![0.3, 0.3], width: 0.3, weight: 1.0 }; 3],
+        groups: vec![Group { min_width: vec![0.3, 0.3], width: 0.3, best_width: 0.3, weight: 1.0 }; 3],
         attract: vec![],
         fills: vec![],
+        exits: vec![],
+        later: vec![],
         couplings: vec![],
     }
 }
@@ -57,4 +61,89 @@ fn a_pipe_through_the_stairwell_is_refused() {
     let mut l = Layout::new(building());
     l.add(Item::Path { group: 0, sheet: 0, width: 0.3, points: vec![p(7., 5.), p(11., 5.)] });
     assert!(check(&l).iter().any(|i| i.rule == Rule::EdgeGap));
+}
+
+fn compactor(tries: u64) -> Compactor {
+    Compactor { solver: solver::<AStar>(), prices: Prices { area: 1.0, joint: 0.5, length: 0.02, harm: 0.0 }, grid: 0.1, keep_space: false, tries, extra_tries: 0, threads: 4, first_seed: 0 }
+}
+
+/// Six machines in a row of pipes: 0-1, 1-2 and so on, ends open.
+fn plant() -> Layout {
+    let mut t = building();
+    t.space.boundary = vec![p(0., 0.), p(24., 0.), p(24., 16.), p(0., 16.)];
+    t.space.holes.clear();
+    t.groups = vec![t.groups[0].clone(); 7];
+    let shape = t.bodies[3].clone();
+    t.bodies = (0..6).map(|k| {
+        let mut b = shape.clone();
+        (b.terminals[0].group, b.terminals[1].group) = (Some(k), Some(k + 1));
+        b
+    }).collect();
+    Layout::new(t)
+}
+
+#[test]
+fn clusters_within_clusters_stay_together() {
+    let start = plant();
+    let inner = |a, b| Cluster { bodies: vec![a, b], inner: vec![] };
+    let clusters = [Cluster { bodies: vec![4], inner: vec![inner(0, 1), inner(2, 3)] }];
+    let nest = Nest::new(&start, &clusters, &compactor(16)).unwrap_or_else(|e| panic!("{e:?}"));
+    // One cluster of five machines, and one machine on its own.
+    assert_eq!(nest.layout.task.bodies.len(), 2);
+    let brought = &nest.layout.task.bodies[0].links;
+    assert!(brought.iter().any(|i| matches!(i, Item::Path { group: 1, .. })));
+    assert_eq!(nest.origin(1, 1), (5, 1));
+
+    let s = solver::<AStar>().solve(&nest.layout, 0..8, 4).unwrap_or_else(|e| panic!("{e:?}"));
+    let whole = nest.open(&s.layout);
+    assert!(check(&whole).is_empty(), "{:?}", check(&whole));
+    // Inside the cluster nothing has moved, however the cluster was turned.
+    let apart = |l: &Layout, a: usize, b: usize| {
+        let at = |i: usize| l.poses[i].map(|q| p(q.x, q.y)).unwrap();
+        at(a).dist(at(b))
+    };
+    let again = nest.open(&solver::<AStar>().solve(&nest.layout, 8..16, 4).unwrap_or_else(|e| panic!("{e:?}")).layout);
+    for (a, b) in [(0, 1), (1, 2), (3, 4)] {
+        assert!((apart(&whole, a, b) - apart(&again, a, b)).abs() < 1e-6);
+    }
+    assert_ne!(whole.poses, again.poses);
+}
+
+#[test]
+fn links_in_the_way_are_made_again() {
+    // A body that brings a pipe right across the only way through.
+    let mut t = plant().task.as_ref().clone();
+    t.space.boundary = vec![p(0., 0.), p(12., 0.), p(12., 6.), p(0., 6.)];
+    t.space.sheets.truncate(1);
+    t.groups.truncate(2);
+    let port = |x, y, group| Terminal { at: p(x, y), shape: Shape::disc(p(x, y), 0.3), hole_radius: 0.0, group: Some(group) };
+    let still = |terminals, links| Body { room: [-0.4, -0.4, 0.4, 0.4], terminals, fixed: Some(Pose { x: 6.0, y: 3.0, rot: 0.0, flipped: false }), against: None, links };
+    // The pipe runs from wall to wall below its ends, though it needn't.
+    let detour = Item::Path { group: 0, sheet: 0, width: 0.3, points: vec![p(0., -2.), p(-3., -2.), p(-3., 2.5), p(0., 2.5), p(0., 0.)] };
+    t.bodies = vec![still(vec![port(0., -2., 0), port(0., 0., 0)], vec![detour]), still(vec![port(-5., 0., 1), port(-1.5, 0., 1)], vec![])];
+    t.bodies[1].room = [-5.4, -0.4, -1.1, 0.4];
+    let mut l = Layout::new(t);
+    use layout::route::Router;
+    Negotiated::<AStar>::new(RouteOptions { grid: 0.1, joint_cost: 2.0, tries_per_group: 30 }).route(&mut l).unwrap();
+    assert!(check(&l).is_empty(), "{:?}", check(&l));
+    // Left alone, the same pipe is kept exactly as it came.
+    let mut t = l.task.as_ref().clone();
+    t.bodies.truncate(1);
+    let mut l = Layout::new(t);
+    Negotiated::<AStar>::new(RouteOptions { grid: 0.1, joint_cost: 2.0, tries_per_group: 30 }).route(&mut l).unwrap();
+    assert!(matches!(l.items.values().collect::<Vec<_>>()[..], [Item::Path { points, .. }] if points.len() == 5));
+}
+
+#[test]
+fn paths_widen_only_where_there_is_room() {
+    let mut t = building();
+    t.groups[0].best_width = 1.0;
+    let mut l = Layout::new(t);
+    // Runs beside the pump at (3, 2) and then into the open.
+    l.add(Item::Path { group: 0, sheet: 0, width: 0.3, points: vec![p(1., 1.3), p(9., 1.3)] });
+    let before = check(&l).len();
+    layout::widen::widen(&mut l);
+    assert_eq!(check(&l).len(), before);
+    let widths: Vec<f64> = l.items.values().filter_map(|i| if let Item::Path { width, .. } = i { Some(*width) } else { None }).collect();
+    assert!(widths.iter().any(|w| *w < 0.9) && widths.iter().any(|w| (*w - 1.0).abs() < 1e-9), "{widths:?}");
 }

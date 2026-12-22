@@ -47,6 +47,8 @@ pub struct Compactor {
     /// Keep the space as it is and only improve what is in it.
     pub keep_space: bool,
     pub tries: u64,
+    /// More tries if those have found nothing at all.
+    pub extra_tries: u64,
     pub threads: usize,
     pub first_seed: u64,
 }
@@ -91,8 +93,12 @@ impl Compactor {
         }
         let mut pool: Vec<Candidate> = vec![];
         let mut done = 0;
-        while done < self.tries {
-            let n = ROUND.min(self.tries - done);
+        loop {
+            let limit = if pool.is_empty() { self.tries + self.extra_tries } else { self.tries };
+            if done >= limit {
+                break;
+            }
+            let n = ROUND.min(limit - done);
             let results: Mutex<Vec<(u64, Candidate)>> = Mutex::new(vec![]);
             let next = AtomicUsize::new(0);
             std::thread::scope(|s| {
