@@ -1,12 +1,16 @@
 use pcb_engine::board::{Board, Op};
-use pcb_engine::design::{design, from_json, to_json, Options};
+use pcb_engine::design::{design, shrink, from_json, to_json, Options};
 use std::io::{BufRead, Write};
 use std::process::ExitCode;
 
 const HELP: &str = "pcb-engine: calculates a circuit board layout from a circuit
 
-  pcb-engine solve CIRCUIT.json [-o DESIGN.json] [--seed N] [--attempts N] [--threads N] [--margin MM]
+  pcb-engine solve CIRCUIT.json [-o DESIGN.json] [--seed N] [--attempts N] [--threads N]
+                                [--margin MM] [--steps N]
       Places and routes the circuit. Exits with 1 if no valid layout is found.
+  pcb-engine shrink CIRCUIT.json [same options]
+      Also makes the board as small and cheap as it can, treating the outline
+      as the largest size allowed. More attempts give better boards.
   pcb-engine check DESIGN.json
       Rebuilds a design and checks it again. Exits with 1 if a rule is broken.
   pcb-engine ops CIRCUIT.json
@@ -18,12 +22,17 @@ fn number<T: std::str::FromStr>(name: &str, v: &str) -> Result<T, String> {
     v.parse().map_err(|_| format!("{name}: {v} is not a valid number"))
 }
 
-fn solve(mut board: Board, args: &[String]) -> Result<(), String> {
+fn solve(mut board: Board, args: &[String], small: bool) -> Result<(), String> {
     let mut opt = Options::default();
+    if small {
+        // Many shorter searches do better here than a few long ones.
+        opt.attempts = 600;
+        opt.arrange.steps = 80_000;
+    }
     let mut output = None;
     let mut it = args.iter();
     while let Some(a) = it.next() {
-        if !["-o", "--seed", "--attempts", "--threads", "--margin"].contains(&a.as_str()) {
+        if !["-o", "--seed", "--attempts", "--threads", "--margin", "--steps"].contains(&a.as_str()) {
             return Err(format!("unknown option {a}\n\n{HELP}"));
         }
         let v = it.next().ok_or(format!("{a} needs a value"))?;
@@ -32,13 +41,19 @@ fn solve(mut board: Board, args: &[String]) -> Result<(), String> {
             "--seed" => opt.first_seed = number(a, v)?,
             "--attempts" => opt.attempts = number(a, v)?,
             "--threads" => opt.threads = number(a, v)?,
-            _ => opt.arrange.margin = number(a, v)?,
+            "--steps" => opt.arrange.steps = number(a, v)?,
+            _ => opt.margin = number(a, v)?,
         }
     }
     let t = std::time::Instant::now();
-    let seed = design(&mut board, &opt)?;
+    let seed = if small {
+        shrink(&mut board, &opt, |p| eprintln!("  try {}: {:.1} x {:.1} mm, {} vias", p.tries, p.width, p.height, p.joints))?;
+        opt.first_seed
+    } else {
+        design(&mut board, &opt)?
+    };
     let m = board.measure();
-    eprintln!("{}: valid layout in {:.2} s (seed {seed}), {:.1} mm of track, {} vias", board.circuit.name, t.elapsed().as_secs_f64(), m.track_length_mm, m.vias);
+    eprintln!("{}: valid layout in {:.2} s (seed {seed}), {:.1} mm2, {:.1} mm of track, {} vias", board.circuit.name, t.elapsed().as_secs_f64(), m.board_area_mm2, m.track_length_mm, m.vias);
     let text = serde_json::to_string_pretty(&to_json(&board, Some(seed))).unwrap();
     match output {
         Some(f) => std::fs::write(f, text).map_err(|e| format!("{f}: {e}")),
@@ -67,7 +82,8 @@ fn run() -> Result<(), String> {
     let [cmd, file, rest @ ..] = args.as_slice() else { return Err(HELP.into()) };
     let text = std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?;
     match cmd.as_str() {
-        "solve" => solve(Board::load(&text)?, rest),
+        "solve" => solve(Board::load(&text)?, rest, false),
+        "shrink" => solve(Board::load(&text)?, rest, true),
         "ops" => ops(Board::load(&text)?),
         "check" => {
             let v = from_json(&text)?.check();

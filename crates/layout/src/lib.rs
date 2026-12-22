@@ -6,6 +6,7 @@
 //! stands for is up to the caller: pipes, corridors and circuit boards all fit.
 pub mod arrange;
 pub mod check;
+pub mod compact;
 pub mod fill;
 pub mod model;
 pub mod route;

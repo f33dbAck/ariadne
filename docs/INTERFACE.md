@@ -10,7 +10,8 @@ adapter that produces a circuit or reads a design; the engine stays unchanged.
 
 See `examples/*.json`. Fields: `name`, `layers` (top to bottom; `kind` is
 `signal`, or `plane` with a `net`), `outline` (`points`, `cutouts`), `parts`
-(`ref`, `footprint`, `value`, optional `fixed` position), `nets` (`name`,
+(`ref`, `footprint`, `value`, optional `fixed` position,
+or an `edge` the part must sit at: `left`, `right`, `top` or `bottom`), `nets` (`name`,
 `current` in amps, `pins` such as `"R1.2"`), `footprints` (pads and the room a
 part needs), and optionally `rules`, `near` (pairs of pins to keep close) and
 `fills`. Unknown fields are refused, so spelling mistakes don't pass silently.

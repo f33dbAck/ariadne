@@ -1,12 +1,14 @@
 //! Arranges, routes and checks, over and over from different starting points.
 //! The first layout that passes every check wins.
-use crate::arrange::Arranger;
+use crate::arrange::{Aim, Arranger};
 use crate::check::{check, Issue};
 use crate::model::{Item, Layout};
 use crate::route::{RouteError, Router};
 
 /// The methods to use. Any of them can be replaced on its own.
 pub struct Solver {
+    /// Extra room kept around every body.
+    pub margin: f64,
     pub arranger: Box<dyn Arranger>,
     pub router: Box<dyn Router>,
 }
@@ -26,9 +28,15 @@ pub struct Solution {
 impl Solver {
     pub fn attempt(&self, start: &Layout, seed: u64) -> Result<Layout, Failure> {
         let mut l = start.clone();
-        l.poses = self.arranger.arrange(&l, seed).ok_or(Failure::DoesNotFit)?.into_iter().map(Some).collect();
+        let aim = Aim { margin: self.margin, area_price: None, from: None };
+        l.poses = self.arranger.arrange(&l, &aim, seed).ok_or(Failure::DoesNotFit)?.into_iter().map(Some).collect();
+        self.finish(l)
+    }
+
+    /// Routes, fills and checks a layout whose bodies are in place.
+    pub fn finish(&self, mut l: Layout) -> Result<Layout, Failure> {
         self.router.route(&mut l).map_err(Failure::Route)?;
-        for &(group, sheet) in &start.task.fills {
+        for (group, sheet) in l.task.fills.clone() {
             l.add(Item::Fill { group, sheet, region: None });
         }
         match check(&l).into_iter().next() {

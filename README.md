@@ -31,11 +31,14 @@ and needs KiCad (tested with 7.0.11) with its footprints, plus `pip install shap
 
 ## State
 
-This version finds a layout that works. It does not yet try to make it small,
-cheap or electrically good. Known limits:
+`solve` finds a layout that works. `shrink` also looks for the smallest and
+cheapest board, no larger than the circuit's outline. Its prices are in
+`crates/pcb/src/design.rs`: area first, then vias, then track length. They are
+stand-ins, not a manufacturer's price list. Electrical performance isn't
+considered yet. Known limits:
 
-- Parts are placed on the front only, in quarter turns. (Parts can be fixed, or
-  placed by an operation, on either side and at any angle.)
+- The solver places parts on the front only, in quarter turns. (Parts can be
+  fixed, or placed by an operation, on either side and at any angle.)
 - Routing uses a 0.1 mm grid, so gaps finer than that are not exploited.
 - Vias always go through the whole board.
 - Labels printed on the board can overlap; KiCad reports them as warnings.

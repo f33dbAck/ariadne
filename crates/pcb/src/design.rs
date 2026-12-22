@@ -1,6 +1,7 @@
 //! From circuit to finished board.
 use crate::board::{Board, Op};
 use layout::arrange::{ArrangeOptions, Shuffle};
+use layout::compact::{CompactError, Compactor, Prices, Progress};
 use layout::route::{Negotiated, RouteError, RouteOptions};
 use layout::solve::{Failure, Solver};
 use maths::graph::AStar;
@@ -13,6 +14,8 @@ pub struct Options {
     pub first_seed: u64,
     pub attempts: u64,
     pub threads: usize,
+    /// Extra room kept around every part (mm).
+    pub margin: f64,
     pub arrange: ArrangeOptions,
     pub route: RouteOptions,
 }
@@ -22,18 +25,41 @@ impl Default for Options {
             first_seed: 0,
             attempts: 32,
             threads: std::thread::available_parallelism().map_or(1, |n| n.get()),
-            arrange: ArrangeOptions { steps: 200_000, margin: 0.4, grid: 0.1, crossing_cost: 5.0 },
+            margin: 0.4,
+            arrange: ArrangeOptions { steps: 200_000, grid: 0.1, crossing_cost: 5.0 },
             route: RouteOptions { grid: 0.1, joint_cost: 2.0, tries_per_group: 30 },
         }
     }
 }
 
-/// Fills in the board and returns the seed that worked.
-pub fn design(b: &mut Board, opt: &Options) -> Result<u64, String> {
-    let solver = Solver {
+fn solver(opt: &Options) -> Solver {
+    Solver {
+        margin: opt.margin,
         arranger: Box::new(Shuffle { options: opt.arrange }),
         router: Box::new(Negotiated::<AStar>::new(opt.route)),
-    };
+    }
+}
+
+/// What makes a board dear, as an equivalent area in mm2. Only the ratios
+/// matter. Layer count isn't here because a circuit states its own layers.
+pub const PRICES: Prices = Prices { area: 1.0, joint: 0.5, length: 0.02 };
+
+/// Finds the smallest and cheapest board it can within `opt.attempts` tries,
+/// no larger than the circuit's outline. The outline is replaced.
+pub fn shrink(b: &mut Board, opt: &Options, progress: impl FnMut(&Progress)) -> Result<(), String> {
+    let c = Compactor { solver: solver(opt), prices: PRICES, grid: opt.arrange.grid, tries: opt.attempts, threads: opt.threads, first_seed: opt.first_seed };
+    let l = c.run(&b.layout, progress).map_err(|e| match e {
+        CompactError::OddSpace => "only a rectangular outline without cut-outs can be shrunk".to_string(),
+        CompactError::NothingFound => "no valid layout found".to_string(),
+    })?;
+    b.circuit.outline.points = l.task.space.boundary.iter().map(|&q| q.into()).collect();
+    b.layout = l;
+    Ok(())
+}
+
+/// Fills in the board and returns the seed that worked.
+pub fn design(b: &mut Board, opt: &Options) -> Result<u64, String> {
+    let solver = solver(opt);
     let seeds = opt.first_seed..opt.first_seed + opt.attempts.max(1);
     match solver.solve(&b.layout, seeds, opt.threads) {
         Ok(s) => {

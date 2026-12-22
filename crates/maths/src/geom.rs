@@ -23,7 +23,8 @@ pub fn p(x: f64, y: f64) -> P {
 }
 impl P {
     pub fn dist(self, o: P) -> f64 {
-        (self.x - o.x).hypot(self.y - o.y)
+        let (x, y) = (self.x - o.x, self.y - o.y);
+        (x * x + y * y).sqrt()
     }
     /// Rotate about the origin by degrees, counter-clockwise as seen on screen.
     pub fn rot(self, deg: f64) -> P {

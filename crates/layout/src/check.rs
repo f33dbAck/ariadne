@@ -18,6 +18,8 @@ pub enum Rule {
     NotPlaced,
     OutsideSpace,
     BodiesOverlap,
+    /// Too far from the side it must sit at.
+    AwayFromSide,
     BlockedRegion,
     TooNarrow,
     EdgeGap,
@@ -135,6 +137,12 @@ pub fn check(l: &Layout) -> Vec<Issue> {
     for (k, (i, face, mid, s)) in rooms.iter().enumerate() {
         if !inside(*mid) || rings.iter().any(|e| s.gap(e) <= 0.0) {
             add(Rule::OutsideSpace, What::Body(*i), None, Some(*mid), None);
+        }
+        if let Some(side) = task.bodies[*i].against {
+            let d = side.distance(&s.bbox(), &Bbox::of(&sp.boundary));
+            if d > lim.side_reach + 1e-3 {
+                add(Rule::AwayFromSide, What::Body(*i), None, Some(*mid), Some((d, lim.side_reach)));
+            }
         }
         for (j, face2, _, s2) in &rooms[k + 1..] {
             if face == face2 && s.gap(s2) <= 0.0 {

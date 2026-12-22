@@ -1,5 +1,5 @@
 use pcb_engine::board::{Board, Op, Reply};
-use pcb_engine::design::{design, from_json, to_json, Options};
+use pcb_engine::design::{design, from_json, shrink, to_json, Options};
 
 fn tiny() -> Board {
     Board::load(include_str!("../../../examples/tiny.json")).unwrap()
@@ -11,8 +11,9 @@ fn op(b: &mut Board, text: &str) -> Reply {
 #[test]
 fn an_agent_can_build_undo_and_remove() {
     let mut b = tiny();
+    assert!(op(&mut b, r#"{"op":"place_part","ref":"J1","x":2.2,"y":6.2}"#).ok);
     assert!(op(&mut b, r#"{"op":"place_part","ref":"R1","x":10,"y":5}"#).ok);
-    let id = op(&mut b, r#"{"op":"add_track","net":"VCC","layer":"F.Cu","width":0.2,"path":[[2.5,6.2],[9.2,5]]}"#).id.unwrap();
+    let id = op(&mut b, r#"{"op":"add_track","net":"VCC","layer":"F.Cu","width":0.2,"path":[[2.2,6.2],[9.2,5]]}"#).id.unwrap();
     assert_eq!(op(&mut b, r#"{"op":"measure"}"#).measures.unwrap().parts_placed, 2);
     // VCC now joins J1.1 and R1.1; four parts minus R1 are still to be placed.
     let v = op(&mut b, r#"{"op":"check"}"#).violations.unwrap();
@@ -29,7 +30,7 @@ fn mistakes_are_explained_and_change_nothing() {
     let mut b = tiny();
     for (bad, why) in [
         (r#"{"op":"place_part","ref":"R9","x":1,"y":1}"#, "unknown part R9"),
-        (r#"{"op":"place_part","ref":"J1","x":1,"y":1}"#, "fixed"),
+        (r#"{"op":"place_part","ref":"R9","x":1,"y":1,"rot":90}"#, "unknown part"),
         (r#"{"op":"add_via","net":"nope","at":[1,1]}"#, "unknown net nope"),
         (r#"{"op":"remove","id":"77"}"#, "77"),
         (r#"{"op":"fill_area","net":"GND","layer":"B.Cu","region":[[0,0],[1,1]]}"#, "three points"),
@@ -48,7 +49,7 @@ fn blocked_areas_are_respected() {
     op(&mut b, r#"{"op":"block_area","region":[[5,0],[8,0],[8,12],[5,12]],"layers":["F.Cu"],"blocks":["copper"]}"#);
     design(&mut b, &Options::default()).unwrap();
     assert!(b.check().is_empty());
-    assert!(b.layout.poses.iter().flatten().filter(|q| q.x > 12.0).count() == 4);
+    assert!(b.layout.poses.iter().flatten().all(|q| q.x < 5.0 || q.x > 12.0));
 }
 
 #[test]
@@ -71,4 +72,55 @@ fn impossible_boards_are_refused() {
     assert!(op(&mut b, r#"{"op":"set_outline","outline":{"points":[[0,0],[5,0],[5,11],[0,11]]}}"#).ok);
     let e = design(&mut b, &Options { attempts: 2, ..Default::default() }).unwrap_err();
     assert!(e.contains("don't fit"), "{e}");
+}
+
+#[test]
+fn shrinking_gives_a_much_smaller_board_that_still_passes() {
+    let run = |threads| {
+        let mut b = tiny();
+        let mut opt = Options { attempts: 96, threads, ..Default::default() };
+        opt.arrange.steps = 20_000;
+        let mut costs = vec![];
+        shrink(&mut b, &opt, |p| costs.push(p.cost)).unwrap();
+        assert!(costs.windows(2).all(|w| w[1] < w[0]), "{costs:?}");
+        b
+    };
+    let b = run(4);
+    assert!(b.check().is_empty());
+    // The outline was 300 mm2 and the parts alone need 39.4 mm2.
+    let area = b.measure().board_area_mm2;
+    assert!(area > 39.4 && area < 60.0, "{area}");
+    assert_eq!(to_json(&b, None), to_json(&run(1), None));
+    assert!(from_json(&to_json(&b, None).to_string()).unwrap().check().is_empty());
+}
+
+#[test]
+fn edge_parts_must_be_at_their_edge() {
+    let mut b = tiny();
+    op(&mut b, r#"{"op":"place_part","ref":"J1","x":10,"y":6}"#);
+    assert!(b.check().iter().any(|v| v.rule == "part_not_at_edge" && v.message.contains("J1")));
+    op(&mut b, r#"{"op":"place_part","ref":"J1","x":2.2,"y":6}"#);
+    assert!(!b.check().iter().any(|v| v.rule == "part_not_at_edge"));
+}
+
+#[test]
+fn an_impossible_size_limit_is_reported() {
+    let mut b = tiny();
+    op(&mut b, r#"{"op":"set_outline","outline":{"points":[[0,0],[6,0],[6,6],[0,6]]}}"#);
+    let mut opt = Options { attempts: 16, ..Default::default() };
+    opt.arrange.steps = 20_000;
+    assert!(shrink(&mut b, &opt, |_| {}).unwrap_err().contains("no valid layout"));
+}
+
+#[test]
+fn fixed_parts_stay_where_they_are() {
+    let text = include_str!("../../../examples/tiny.json").replace(r#""edge": "left""#, r#""fixed": {"x": 9, "y": 8, "rot": 90}"#);
+    let mut b = Board::load(&text).unwrap();
+    assert!(op(&mut b, r#"{"op":"place_part","ref":"J1","x":1,"y":1}"#).error.unwrap().contains("fixed"));
+    let mut opt = Options { attempts: 48, ..Default::default() };
+    opt.arrange.steps = 20_000;
+    shrink(&mut b, &opt, |_| {}).unwrap();
+    let q = b.layout.poses[0].unwrap();
+    assert_eq!((q.x, q.y, q.rot), (9.0, 8.0, 90.0));
+    assert!(b.check().is_empty() && b.measure().board_area_mm2 < 100.0);
 }

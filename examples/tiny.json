@@ -36,10 +36,7 @@
    "ref": "J1",
    "footprint": "Connector_PinHeader_2.54mm:PinHeader_1x02_P2.54mm_Vertical",
    "value": "5V",
-   "fixed": {
-    "x": 2.5,
-    "y": 6.2
-   }
+   "edge": "left"
   },
   {
    "ref": "R1",

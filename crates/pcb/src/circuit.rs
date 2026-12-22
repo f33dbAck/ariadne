@@ -22,6 +22,8 @@ pub struct Rules {
     pub copper_oz: f64,
     pub inner_copper_oz: f64,
     pub temp_rise_c: f64,
+    /// How far from its edge a part with an `edge` may be.
+    pub edge_part_reach: f64,
 }
 impl Default for Rules {
     fn default() -> Self {
@@ -39,6 +41,7 @@ impl Default for Rules {
             copper_oz: 1.0,
             inner_copper_oz: 0.5,
             temp_rise_c: 10.0,
+            edge_part_reach: 0.5,
         }
     }
 }
@@ -159,6 +162,15 @@ pub struct Pose {
     #[serde(default = "top")]
     pub side: Side,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Edge {
+    Left,
+    Right,
+    Top,
+    Bottom,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Part {
@@ -169,6 +181,9 @@ pub struct Part {
     /// Set for parts whose position is dictated by the enclosure.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fixed: Option<Pose>,
+    /// The board edge a part must sit at, such as a connector.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edge: Option<Edge>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

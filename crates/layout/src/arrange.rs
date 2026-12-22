@@ -9,16 +9,26 @@ use maths::graph::spanning_tree;
 use maths::minimise::{Annealing, Energy, Minimiser};
 use maths::rng::Rng;
 
+/// What to aim for in one arrangement.
+#[derive(Clone, Copy, Debug)]
+pub struct Aim<'a> {
+    /// Extra room kept around every body so that paths can get through.
+    pub margin: f64,
+    /// Price per unit of area. When set, the bodies are packed into the
+    /// smallest box they can share, which may not outgrow the space.
+    pub area_price: Option<f64>,
+    /// Improve on these poses instead of starting from nothing.
+    pub from: Option<&'a [Pose]>,
+}
+
 /// Finds a pose for each body that isn't fixed, or None if they don't fit.
 pub trait Arranger: Send + Sync {
-    fn arrange(&self, l: &Layout, seed: u64) -> Option<Vec<Pose>>;
+    fn arrange(&self, l: &Layout, aim: &Aim, seed: u64) -> Option<Vec<Pose>>;
 }
 
 #[derive(Clone, Copy, Debug)]
 pub struct ArrangeOptions {
     pub steps: usize,
-    /// Extra room kept around every body so that paths can get through.
-    pub margin: f64,
     /// Positions are multiples of this.
     pub grid: f64,
     /// What one crossing costs, as a length of link.
@@ -31,15 +41,17 @@ pub struct Shuffle {
 }
 
 impl Arranger for Shuffle {
-    fn arrange(&self, l: &Layout, seed: u64) -> Option<Vec<Pose>> {
+    fn arrange(&self, l: &Layout, aim: &Aim, seed: u64) -> Option<Vec<Pose>> {
         let mut rng = Rng::new(seed);
-        let mut s = Search::new(l, &self.options, &mut rng);
+        let mut s = Search::new(l, &self.options, aim, &mut rng);
         if !s.free.is_empty() {
             let size = (s.board.x1 - s.board.x0 + s.board.y1 - s.board.y0) / 2.0;
-            let method: &dyn Minimiser = &Annealing { steps: self.options.steps, hot: size, cold: size / 800.0 };
+            // A warm start only shakes things a little, to keep what is good.
+            let (steps, hot) = if aim.from.is_some() { (self.options.steps / 2, size / 20.0) } else { (self.options.steps, size) };
+            let method: &dyn Minimiser = &Annealing { steps, hot, cold: size / 800.0 };
             method.run(&mut s, &mut rng);
         }
-        if s.free.iter().any(|&i| s.clash(i) > 0.0) {
+        if s.free.iter().any(|&i| s.clash(i) > 0.0) || s.oversize() > 0.0 {
             return None;
         }
         Some(s.poses)
@@ -62,15 +74,24 @@ struct Search {
     nets_of: Vec<Vec<usize>>,
     board: Bbox,
     odd_boundary: Option<Vec<P>>,
+    against: Vec<Option<Side>>,
+    half_margin: f64,
+    area_price: Option<f64>,
+    warm: bool,
     barred: Vec<Vec<P>>,
     grid: f64,
     crossing_cost: f64,
     push: f64,
     poses: Vec<Pose>,
+    /// Quarter turn and room of each body as it stands, margin included.
+    turn: Vec<usize>,
+    now: Vec<Bbox>,
     /// Straight links that stand in for the paths of each net.
     links: Vec<Vec<(P, P)>>,
     old_poses: Vec<(usize, Pose)>,
     old_links: Vec<(usize, Vec<(P, P)>)>,
+    spare: Vec<Vec<(P, P)>>,
+    points: Vec<P>,
 }
 
 fn turns(q: P) -> [P; 4] {
@@ -81,11 +102,11 @@ fn quarter(pose: &Pose) -> usize {
 }
 
 impl Search {
-    fn new(l: &Layout, opt: &ArrangeOptions, rng: &mut Rng) -> Search {
+    fn new(l: &Layout, opt: &ArrangeOptions, aim: &Aim, rng: &mut Rng) -> Search {
         let task = &l.task;
         let rooms = task.bodies.iter().map(|b| {
             let (a, c) = (turns(p(b.room[0], b.room[1])), turns(p(b.room[2], b.room[3])));
-            [0, 1, 2, 3].map(|k| Bbox::of(&[a[k], c[k]]).grow(opt.margin / 2.0))
+            [0, 1, 2, 3].map(|k| Bbox::of(&[a[k], c[k]]).grow(aim.margin / 2.0))
         }).collect();
         let end = |b: usize, t: usize| {
             // A fixed, flipped body still offers its terminals mirrored.
@@ -117,9 +138,9 @@ impl Search {
             _ => None,
         }));
         let snap = |v: f64| (v / opt.grid).round() * opt.grid;
-        let poses = task.bodies.iter().map(|b| {
+        let poses = task.bodies.iter().enumerate().map(|(i, b)| {
             let random = Pose { x: snap(board.x0 + rng.f() * w), y: snap(board.y0 + rng.f() * h), rot: 90.0 * rng.below(4) as f64, flipped: false };
-            b.fixed.unwrap_or(random)
+            b.fixed.unwrap_or(aim.from.map_or(random, |f| f[i]))
         }).collect();
         let is_box = (poly_area(&task.space.boundary) - w * h).abs() < 1e-6 * w * h;
         let mut s = Search {
@@ -132,28 +153,45 @@ impl Search {
             board,
             odd_boundary: if is_box { None } else { Some(task.space.boundary.clone()) },
             barred,
+            against: task.bodies.iter().map(|b| b.against).collect(),
+            half_margin: aim.margin / 2.0,
+            area_price: aim.area_price,
+            warm: aim.from.is_some(),
             grid: opt.grid,
             crossing_cost: opt.crossing_cost,
             push: 30.0,
+            turn: vec![0; task.bodies.len()],
+            now: vec![board; task.bodies.len()],
             poses,
+            spare: vec![],
+            points: vec![],
             old_poses: vec![],
             old_links: vec![],
         };
+        (0..s.poses.len()).for_each(|i| s.settle(i));
         (0..s.nets.len()).for_each(|k| s.relink(k));
         s
     }
 
     fn relink(&mut self, k: usize) {
-        let pts: Vec<P> = self.nets[k].ends.iter().map(|(b, at)| {
+        self.points.clear();
+        for (b, at) in &self.nets[k].ends {
             let q = &self.poses[*b];
-            at[quarter(q)].add(p(q.x, q.y))
-        }).collect();
-        spanning_tree(&pts, &mut self.links[k]);
+            self.points.push(at[self.turn[*b]].add(p(q.x, q.y)));
+        }
+        spanning_tree(&self.points, &mut self.links[k]);
+    }
+
+    /// Brings what is kept about a body up to date with its pose.
+    fn settle(&mut self, i: usize) {
+        let q = &self.poses[i];
+        self.turn[i] = quarter(q);
+        let b = self.rooms[i][self.turn[i]];
+        self.now[i] = Bbox { x0: b.x0 + q.x, x1: b.x1 + q.x, y0: b.y0 + q.y, y1: b.y1 + q.y };
     }
 
     fn room(&self, i: usize) -> Bbox {
-        let (q, b) = (&self.poses[i], self.rooms[i][quarter(&self.poses[i])]);
-        Bbox { x0: b.x0 + q.x, x1: b.x1 + q.x, y0: b.y0 + q.y, y1: b.y1 + q.y }
+        self.now[i]
     }
 
     /// How far a body overlaps others or leaves the space; 0 if it is fine.
@@ -168,16 +206,58 @@ impl Search {
                 t += dx.min(dy) + 0.5;
             }
         }
-        if !self.fixed[i] {
+        if !self.fixed[i] && self.area_price.is_none() {
             let o = &self.board;
             t += [o.x0 - a.x0, a.x1 - o.x1, o.y0 - a.y0, a.y1 - o.y1].iter().filter(|&&d| d > hair).map(|d| d + 0.5).sum::<f64>();
             let c = [p(a.x0, a.y0), p(a.x1, a.y0), p(a.x1, a.y1), p(a.x0, a.y1)];
             if self.odd_boundary.as_ref().is_some_and(|o| !in_polygon(o, c[0]) || Shape::polygon(&c).gap(&ring(o)) <= 0.0) {
                 t += 5.0;
             }
+        }
+        if !self.fixed[i] {
+            let c = [p(a.x0, a.y0), p(a.x1, a.y0), p(a.x1, a.y1), p(a.x0, a.y1)];
             t += 5.0 * self.barred.iter().filter(|h| Shape::polygon(&c).gap(&Shape::polygon(h)) <= 0.0).count() as f64;
         }
         t
+    }
+
+    /// The box all rooms share, without the margin around its outside.
+    fn hull(&self) -> Bbox {
+        let mut h = Bbox { x0: f64::MAX, y0: f64::MAX, x1: f64::MIN, y1: f64::MIN };
+        for i in 0..self.poses.len() {
+            let r = self.room(i);
+            h = Bbox { x0: h.x0.min(r.x0), y0: h.y0.min(r.y0), x1: h.x1.max(r.x1), y1: h.y1.max(r.y1) };
+        }
+        h.grow(-self.half_margin)
+    }
+
+    /// How far the shared box outgrows the space, when packing.
+    fn oversize(&self) -> f64 {
+        if self.area_price.is_none() { 0.0 } else { self.excess(&self.hull()) }
+    }
+    fn excess(&self, h: &Bbox) -> f64 {
+        let b = &self.board;
+        (h.x1 - h.x0 - (b.x1 - b.x0) - 1e-6).max(0.0) + (h.y1 - h.y0 - (b.y1 - b.y0) - 1e-6).max(0.0)
+    }
+
+    /// Terms that depend on all bodies together.
+    fn shared(&self) -> f64 {
+        let packing = self.area_price.is_some();
+        if !packing && self.against.iter().all(|a| a.is_none()) {
+            return 0.0;
+        }
+        let outer = if packing { self.hull() } else { self.board };
+        let mut e = 0.0;
+        if let Some(price) = self.area_price {
+            e += self.push * self.excess(&outer);
+            e += price * (outer.x1 - outer.x0) * (outer.y1 - outer.y0);
+        }
+        for (i, a) in self.against.iter().enumerate() {
+            if let Some(side) = a {
+                e += 5.0 * side.distance(&self.room(i).grow(-self.half_margin), &outer).max(0.0);
+            }
+        }
+        e
     }
 
     /// Everything that depends on these bodies and nets.
@@ -193,7 +273,11 @@ impl Search {
                 if m == k || !self.nets[m].counts_crossings || (m < k && nets.contains(&m)) {
                     continue;
                 }
-                let n = self.links[k].iter().map(|s| self.links[m].iter().filter(|t| crosses(s.0, s.1, t.0, t.1)).count()).sum::<usize>();
+                let mut n = 0;
+                for s in &self.links[k] {
+                    let (x0, x1) = (s.0.x.min(s.1.x), s.0.x.max(s.1.x));
+                    n += self.links[m].iter().filter(|t| t.0.x.max(t.1.x) >= x0 && t.0.x.min(t.1.x) <= x1 && crosses(s.0, s.1, t.0, t.1)).count();
+                }
                 e += self.crossing_cost * n as f64;
             }
         }
@@ -215,9 +299,15 @@ impl Energy for Search {
         if let Some(&j) = bodies.get(1) {
             nets.extend(self.nets_of[j].iter().filter(|k| !self.nets_of[i].contains(k)));
         }
-        let before = self.energy(&bodies, &nets);
-        self.old_poses = bodies.iter().map(|&b| (b, self.poses[b])).collect();
-        self.old_links = nets.iter().map(|&k| (k, self.links[k].clone())).collect();
+        let before = self.energy(&bodies, &nets) + self.shared();
+        self.old_poses.clear();
+        self.old_poses.extend(bodies.iter().map(|&b| (b, self.poses[b])));
+        self.spare.extend(self.old_links.drain(..).map(|q| q.1));
+        for &k in &nets {
+            // The old links are set aside; `relink` writes into a spare list.
+            let old = std::mem::replace(&mut self.links[k], self.spare.pop().unwrap_or_default());
+            self.old_links.push((k, old));
+        }
         if let Some(&j) = bodies.get(1) {
             let (a, b) = (self.poses[i], self.poses[j]);
             (self.poses[i].x, self.poses[i].y, self.poses[j].x, self.poses[j].y) = (b.x, b.y, a.x, a.y);
@@ -225,23 +315,24 @@ impl Energy for Search {
             self.poses[i].rot = (self.poses[i].rot + 90.0 * (1 + rng.below(3)) as f64) % 360.0;
         } else {
             let size = (self.board.x1 - self.board.x0).max(self.board.y1 - self.board.y0);
-            let reach = 3.0 * self.grid + (1.0 - progress) * size * 0.5;
+            let span = if self.warm { 0.1 } else { 0.5 };
+            let reach = 3.0 * self.grid + (1.0 - progress) * size * span;
             let mut step = |v: f64| ((v + (rng.f() * 2.0 - 1.0) * reach) / self.grid).round() * self.grid;
             let q = &mut self.poses[i];
             (q.x, q.y) = (step(q.x), step(q.y));
         }
-        for &k in &nets {
-            self.relink(k);
-        }
-        self.energy(&bodies, &nets) - before
+        bodies.iter().for_each(|&b| self.settle(b));
+        nets.iter().for_each(|&k| self.relink(k));
+        self.energy(&bodies, &nets) + self.shared() - before
     }
 
     fn undo(&mut self) {
-        for (b, q) in self.old_poses.drain(..) {
+        while let Some((b, q)) = self.old_poses.pop() {
             self.poses[b] = q;
+            self.settle(b);
         }
-        for (k, q) in self.old_links.drain(..) {
-            self.links[k] = q;
+        while let Some((k, q)) = self.old_links.pop() {
+            self.spare.push(std::mem::replace(&mut self.links[k], q));
         }
     }
 }

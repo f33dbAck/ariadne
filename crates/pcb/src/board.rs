@@ -142,6 +142,7 @@ pub fn to_task(c: &Circuit) -> general::Task {
             joint_hole_radius: r.via_drill / 2.0,
             hole_gap: r.hole_to_hole,
             edge_gap: r.edge_clearance,
+            side_reach: r.edge_part_reach,
             fill_gap: r.fill_clearance,
             fill_min_width: r.fill_min_width,
         },
@@ -150,6 +151,12 @@ pub fn to_task(c: &Circuit) -> general::Task {
             general::Body {
                 room: f.courtyard,
                 fixed: q.fixed.as_ref().map(to_general),
+                against: q.edge.map(|e| match e {
+                    Edge::Left => general::Side::Left,
+                    Edge::Right => general::Side::Right,
+                    Edge::Top => general::Side::Top,
+                    Edge::Bottom => general::Side::Bottom,
+                }),
                 terminals: f.pads.iter().map(|d| general::Terminal {
                     at: P { x: d.x, y: d.y },
                     shape: d.local_shape(),
@@ -333,6 +340,7 @@ impl Board {
             Rule::NotPlaced => ("part_not_placed", format!("{a} has no position")),
             Rule::OutsideSpace => ("part_off_board", format!("{a} is not fully on the board")),
             Rule::BodiesOverlap => ("parts_overlap", format!("{a} and {b} overlap")),
+            Rule::AwayFromSide => ("part_not_at_edge", format!("{a} is too far from its board edge")),
             Rule::BlockedRegion => ("blocked_area", format!("{a} is in {b}")),
             Rule::TooNarrow => ("track_width", format!("{a} is too narrow")),
             Rule::EdgeGap => ("edge_clearance", format!("{a} is too close to the board edge")),

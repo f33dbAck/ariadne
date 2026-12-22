@@ -41,6 +41,17 @@ def test_board_passes(designs, board, tmp_path):
     assert r["kicad_errors"] == [] and r["wiring"] == [] and r["files"] == []
 
 
+@pytest.mark.parametrize("board, limit", [("tiny", 60), ("filter_2layer", 230), ("filter_4layer", 230)])
+def test_shrunk_board_passes(board, limit, tmp_path):
+    f = tmp_path / "small.json"
+    subprocess.run([ENGINE, "shrink", ROOT / f"examples/{board}.json", "-o", f, "--attempts", "64", "--steps", "40000"], check=True)
+    d = json.loads(f.read_text())
+    circuit = json.loads((ROOT / f"examples/{board}.json").read_text())
+    rules, r = judge(d, tmp_path, circuit)
+    assert rules == set() and r["kicad_errors"] == [] and r["wiring"] == []
+    assert d["measures"]["board_area_mm2"] < limit
+
+
 def track(net, a, b, width=0.2, layer="F.Cu"):
     return {"op": "add_track", "net": net, "layer": layer, "width": width, "path": [a, b]}
 
@@ -70,8 +81,9 @@ def test_gap_at_the_limit_is_accepted_by_both(designs, tmp_path):
 
 def test_short_is_noticed(designs, tmp_path):
     d = copy.deepcopy(designs["filter_4layer"])
-    # From the input connector straight across the board to the output's.
-    d["operations"].append(track("IN", [2.8, 14], [37.2, 14], layer="B.Cu"))
+    # From pin 1 of the input connector straight to pin 1 of the output's.
+    at = {o["ref"]: [o["x"], o["y"]] for o in d["operations"] if o["op"] == "place_part"}
+    d["operations"].append(track("IN", at["J2"], at["J3"], layer="B.Cu"))
     rules, r = judge(d, tmp_path)
     assert "short" in rules
     assert r["kicad_errors"] and r["wiring"]

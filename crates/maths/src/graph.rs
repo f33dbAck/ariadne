@@ -141,6 +141,10 @@ pub fn spanning_tree(pts: &[crate::geom::P], out: &mut Vec<(crate::geom::P, crat
     if pts.is_empty() {
         return;
     }
+    if let [a, b] = pts {
+        out.push((*a, *b));
+        return;
+    }
     let mut best: Vec<(f64, usize)> = pts.iter().map(|q| (q.dist(pts[0]), 0)).collect();
     let mut inside = vec![false; pts.len()];
     inside[0] = true;

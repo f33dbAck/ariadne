@@ -1,4 +1,4 @@
-use maths::geom::{p, Shape, P};
+use maths::geom::{p, Bbox, Shape, P};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -29,6 +29,8 @@ pub struct Limits {
     pub edge_gap: f64,
     /// Around a fill.
     pub fill_gap: f64,
+    /// How far from its side a body held against it may be.
+    pub side_reach: f64,
     /// Fills vanish where they would be thinner than this.
     pub fill_min_width: f64,
 }
@@ -59,12 +61,34 @@ impl Pose {
     }
 }
 
+/// A side of the space; `Top` is the one with the smallest y.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Side {
+    Left,
+    Right,
+    Top,
+    Bottom,
+}
+impl Side {
+    /// How far a box is from this side of the box around it.
+    pub fn distance(self, inner: &Bbox, outer: &Bbox) -> f64 {
+        match self {
+            Side::Left => inner.x0 - outer.x0,
+            Side::Right => outer.x1 - inner.x1,
+            Side::Top => inner.y0 - outer.y0,
+            Side::Bottom => outer.y1 - inner.y1,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Body {
     /// x0, y0, x1, y1 of the room the body needs.
     pub room: [f64; 4],
     pub terminals: Vec<Terminal>,
     pub fixed: Option<Pose>,
+    /// The side of the space this body must sit at.
+    pub against: Option<Side>,
 }
 
 #[derive(Clone, Debug)]
