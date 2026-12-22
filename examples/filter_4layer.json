@@ -424,5 +424,168 @@
     0.73
    ]
   }
- }
+ },
+ "couplings": [
+  {
+   "nets": [
+    "VCC",
+    "MID"
+   ],
+   "per_pf": 0.00237
+  },
+  {
+   "nets": [
+    "VCC",
+    "INV"
+   ],
+   "per_pf": -0.01486
+  },
+  {
+   "nets": [
+    "GND",
+    "MID"
+   ],
+   "per_pf": 0.00237
+  },
+  {
+   "nets": [
+    "GND",
+    "INV"
+   ],
+   "per_pf": -0.01486
+  },
+  {
+   "nets": [
+    "VREF",
+    "MID"
+   ],
+   "per_pf": 0.00234
+  },
+  {
+   "nets": [
+    "VREF",
+    "INV"
+   ],
+   "per_pf": -0.01486
+  },
+  {
+   "nets": [
+    "IN",
+    "MID"
+   ],
+   "per_pf": 0.00323
+  },
+  {
+   "nets": [
+    "IN",
+    "INV"
+   ],
+   "per_pf": -0.01874
+  },
+  {
+   "nets": [
+    "IN",
+    "AMP"
+   ],
+   "per_pf": -0.00752
+  },
+  {
+   "nets": [
+    "IN",
+    "OUT_R"
+   ],
+   "per_pf": 0.00762
+  },
+  {
+   "nets": [
+    "IN",
+    "OUT"
+   ],
+   "per_pf": 0.00762
+  },
+  {
+   "nets": [
+    "IN_AC",
+    "MID"
+   ],
+   "per_pf": 0.00311
+  },
+  {
+   "nets": [
+    "IN_AC",
+    "INV"
+   ],
+   "per_pf": -0.01873
+  },
+  {
+   "nets": [
+    "IN_AC",
+    "AMP"
+   ],
+   "per_pf": -0.00752
+  },
+  {
+   "nets": [
+    "IN_AC",
+    "OUT_R"
+   ],
+   "per_pf": 0.00762
+  },
+  {
+   "nets": [
+    "IN_AC",
+    "OUT"
+   ],
+   "per_pf": 0.00762
+  },
+  {
+   "nets": [
+    "MID",
+    "INV"
+   ],
+   "per_pf": -0.49908
+  },
+  {
+   "nets": [
+    "MID",
+    "AMP"
+   ],
+   "per_pf": -0.47985
+  },
+  {
+   "nets": [
+    "MID",
+    "OUT_R"
+   ],
+   "per_pf": -0.47976
+  },
+  {
+   "nets": [
+    "MID",
+    "OUT"
+   ],
+   "per_pf": -0.47976
+  },
+  {
+   "nets": [
+    "INV",
+    "AMP"
+   ],
+   "per_pf": -0.95724
+  },
+  {
+   "nets": [
+    "INV",
+    "OUT_R"
+   ],
+   "per_pf": -0.95703
+  },
+  {
+   "nets": [
+    "INV",
+    "OUT"
+   ],
+   "per_pf": -0.95703
+  }
+ ]
 }

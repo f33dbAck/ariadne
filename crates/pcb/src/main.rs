@@ -1,5 +1,5 @@
 use pcb_engine::board::{Board, Op};
-use pcb_engine::design::{design, shrink, from_json, to_json, Options};
+use pcb_engine::design::{design, shrink, stray, Purpose, from_json, to_json, Options};
 use std::io::{BufRead, Write};
 use std::process::ExitCode;
 
@@ -8,9 +8,13 @@ const HELP: &str = "pcb-engine: calculates a circuit board layout from a circuit
   pcb-engine solve CIRCUIT.json [-o DESIGN.json] [--seed N] [--attempts N] [--threads N]
                                 [--margin MM] [--steps N]
       Places and routes the circuit. Exits with 1 if no valid layout is found.
-  pcb-engine shrink CIRCUIT.json [same options]
+  pcb-engine shrink CIRCUIT.json [same options] [--for batch|prototype] [--harm-price X]
       Also makes the board as small and cheap as it can, treating the outline
       as the largest size allowed. More attempts give better boards.
+      --for prototype keeps to the size range that is cheap to order singly.
+      --harm-price also weighs the circuit's couplings, X mm2 per unit.
+  pcb-engine stray DESIGN.json [STEP]
+      Lists the stray capacitance between nets in pF.
   pcb-engine check DESIGN.json
       Rebuilds a design and checks it again. Exits with 1 if a rule is broken.
   pcb-engine ops CIRCUIT.json
@@ -32,7 +36,7 @@ fn solve(mut board: Board, args: &[String], small: bool) -> Result<(), String> {
     let mut output = None;
     let mut it = args.iter();
     while let Some(a) = it.next() {
-        if !["-o", "--seed", "--attempts", "--threads", "--margin", "--steps"].contains(&a.as_str()) {
+        if !["-o", "--seed", "--attempts", "--threads", "--margin", "--steps", "--for", "--harm-price"].contains(&a.as_str()) {
             return Err(format!("unknown option {a}\n\n{HELP}"));
         }
         let v = it.next().ok_or(format!("{a} needs a value"))?;
@@ -41,13 +45,21 @@ fn solve(mut board: Board, args: &[String], small: bool) -> Result<(), String> {
             "--seed" => opt.first_seed = number(a, v)?,
             "--attempts" => opt.attempts = number(a, v)?,
             "--threads" => opt.threads = number(a, v)?,
+            "--harm-price" => opt.harm_price = number(a, v)?,
+            "--for" => {
+                opt.purpose = match v.as_str() {
+                    "batch" => Purpose::Batch,
+                    "prototype" => Purpose::Prototype,
+                    _ => return Err("--for takes batch or prototype".into()),
+                }
+            }
             "--steps" => opt.arrange.steps = number(a, v)?,
             _ => opt.margin = number(a, v)?,
         }
     }
     let t = std::time::Instant::now();
     let seed = if small {
-        shrink(&mut board, &opt, |p| eprintln!("  try {}: {:.1} x {:.1} mm, {} vias", p.tries, p.width, p.height, p.joints))?;
+        shrink(&mut board, &opt, |p| eprintln!("  try {}: {:.1} x {:.1} mm, {} vias, harm {:.3}", p.tries, p.width, p.height, p.joints, p.harm))?;
         opt.first_seed
     } else {
         design(&mut board, &opt)?
@@ -85,6 +97,10 @@ fn run() -> Result<(), String> {
         "solve" => solve(Board::load(&text)?, rest, false),
         "shrink" => solve(Board::load(&text)?, rest, true),
         "ops" => ops(Board::load(&text)?),
+        "stray" => {
+            let step = rest.first().map_or(Ok(0.2), |v| number("STEP", v))?;
+            Ok(println!("{}", serde_json::to_string_pretty(&stray(&from_json(&text)?, step)).unwrap()))
+        }
         "check" => {
             let v = from_json(&text)?.check();
             println!("{}", serde_json::to_string_pretty(&v).unwrap());

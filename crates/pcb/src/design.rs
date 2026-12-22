@@ -2,6 +2,7 @@
 use crate::board::{Board, Op};
 use layout::arrange::{ArrangeOptions, Shuffle};
 use layout::compact::{CompactError, Compactor, Prices, Progress};
+use layout::coupling::coupling;
 use layout::route::{Negotiated, RouteError, RouteOptions};
 use layout::solve::{Failure, Solver};
 use maths::graph::AStar;
@@ -16,6 +17,9 @@ pub struct Options {
     pub threads: usize,
     /// Extra room kept around every part (mm).
     pub margin: f64,
+    pub purpose: Purpose,
+    /// What one unit of harm from the circuit's `couplings` costs (mm2).
+    pub harm_price: f64,
     pub arrange: ArrangeOptions,
     pub route: RouteOptions,
 }
@@ -26,6 +30,8 @@ impl Default for Options {
             attempts: 32,
             threads: std::thread::available_parallelism().map_or(1, |n| n.get()),
             margin: 0.4,
+            purpose: Purpose::Batch,
+            harm_price: 0.0,
             arrange: ArrangeOptions { steps: 200_000, grid: 0.1, crossing_cost: 5.0 },
             route: RouteOptions { grid: 0.1, joint_cost: 2.0, tries_per_group: 30 },
         }
@@ -40,21 +46,64 @@ fn solver(opt: &Options) -> Solver {
     }
 }
 
-/// What makes a board dear, as an equivalent area in mm2. Only the ratios
-/// matter. Layer count isn't here because a circuit states its own layers.
-pub const PRICES: Prices = Prices { area: 1.0, joint: 0.5, length: 0.02 };
+/// What "cheap" means. The figures are equivalent areas in mm2; only their
+/// ratios matter. They are stand-ins, not a manufacturer's prices.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Purpose {
+    /// Many boards made on large panels: every mm2 counts.
+    Batch,
+    /// A few boards made one by one, at a price that doesn't depend on size
+    /// between about 30 and 100 mm a side, but is higher for smaller ones.
+    Prototype,
+}
+impl Purpose {
+    fn prices(self, harm: f64) -> Prices {
+        match self {
+            Purpose::Batch => Prices { area: 1.0, joint: 0.5, length: 0.02, harm },
+            Purpose::Prototype => Prices { area: 0.0, joint: 0.5, length: 0.02, harm },
+        }
+    }
+}
+/// JLCPCB adds a charge to single boards of 30 mm or less on either side.
+const PROTOTYPE_SIDE: f64 = 30.1;
 
-/// Finds the smallest and cheapest board it can within `opt.attempts` tries,
-/// no larger than the circuit's outline. The outline is replaced.
+/// Finds the best board it can within `opt.attempts` tries, no larger than the
+/// circuit's outline. The outline is replaced.
 pub fn shrink(b: &mut Board, opt: &Options, progress: impl FnMut(&Progress)) -> Result<(), String> {
-    let c = Compactor { solver: solver(opt), prices: PRICES, grid: opt.arrange.grid, tries: opt.attempts, threads: opt.threads, first_seed: opt.first_seed };
-    let l = c.run(&b.layout, progress).map_err(|e| match e {
+    let mut start = b.clone();
+    if opt.purpose == Purpose::Prototype {
+        let o = maths::geom::Bbox::of(&start.layout.task.space.boundary);
+        let (w, h) = ((o.x1 - o.x0).min(PROTOTYPE_SIDE), (o.y1 - o.y0).min(PROTOTYPE_SIDE));
+        let points = vec![[o.x0, o.y0], [o.x0 + w, o.y0], [o.x0 + w, o.y0 + h], [o.x0, o.y0 + h]];
+        let r = start.apply(&Op::SetOutline { outline: crate::circuit::Outline { points, cutouts: start.circuit.outline.cutouts.clone() } });
+        r.error.map_or(Ok(()), Err)?;
+    }
+    let c = Compactor {
+        solver: solver(opt),
+        prices: opt.purpose.prices(opt.harm_price),
+        grid: opt.arrange.grid,
+        keep_space: opt.purpose == Purpose::Prototype,
+        tries: opt.attempts,
+        threads: opt.threads,
+        first_seed: opt.first_seed,
+    };
+    let l = c.run(&start.layout, progress).map_err(|e| match e {
         CompactError::OddSpace => "only a rectangular outline without cut-outs can be shrunk".to_string(),
         CompactError::NothingFound => "no valid layout found".to_string(),
     })?;
     b.circuit.outline.points = l.task.space.boundary.iter().map(|&q| q.into()).collect();
     b.layout = l;
     Ok(())
+}
+
+/// Stray capacitance between nets in pF, largest first. Smaller `step` (mm) is
+/// more exact and much slower.
+pub fn stray(b: &Board, step: f64) -> Value {
+    let m = coupling(&b.layout, step);
+    let name = |i: usize| &b.circuit.nets[i].name;
+    let mut v: Vec<(usize, usize, f64)> = (0..m.len()).flat_map(|i| (0..i).map(move |j| (j, i))).map(|(j, i)| (j, i, m[j][i])).filter(|q| q.2 > 1e-5).collect();
+    v.sort_by(|a, b| b.2.total_cmp(&a.2));
+    v.iter().map(|&(i, j, c)| json!({"nets": [name(i), name(j)], "pf": (c * 1e5).round() / 1e5})).collect()
 }
 
 /// Fills in the board and returns the seed that worked.

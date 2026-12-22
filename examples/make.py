@@ -35,7 +35,11 @@ def write(name, w, h, layers, parts, nets, near=(), fills=()):
         "fills": [dict(net=n, layer=la) for n, la in fills],
         "footprints": {f: convert(f) for f in sorted({q[1] for q in parts})},
     }
-    (HERE / f"{name}.json").write_text(json.dumps(data, indent=1) + "\n")
+    # adapters/ngspice/simulate.py adds the couplings. Keep them.
+    out = HERE / f"{name}.json"
+    if out.exists() and (c := json.loads(out.read_text()).get("couplings")):
+        data["couplings"] = c
+    out.write_text(json.dumps(data, indent=1) + "\n")
 
 
 # Two LEDs with their resistors on a 5 V supply.

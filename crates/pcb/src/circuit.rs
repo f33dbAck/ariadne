@@ -24,6 +24,8 @@ pub struct Rules {
     pub temp_rise_c: f64,
     /// How far from its edge a part with an `edge` may be.
     pub edge_part_reach: f64,
+    /// Relative permittivity of the board material.
+    pub permittivity: f64,
 }
 impl Default for Rules {
     fn default() -> Self {
@@ -42,6 +44,7 @@ impl Default for Rules {
             inner_copper_oz: 0.5,
             temp_rise_c: 10.0,
             edge_part_reach: 0.5,
+            permittivity: 4.4,
         }
     }
 }
@@ -221,6 +224,17 @@ pub struct Circuit {
     /// capacitor and the supply pin it serves.
     #[serde(default)]
     pub near: Vec<[String; 2]>,
+    /// How much stray capacitance between two nets hurts, from a simulation.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub couplings: Vec<Coupling>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Coupling {
+    pub nets: [String; 2],
+    /// Change in the quantity that matters per pF, with its sign.
+    pub per_pf: f64,
 }
 
 impl Circuit {
@@ -314,6 +328,11 @@ impl Circuit {
         for f in &self.fills {
             if self.net_index(&f.net).is_none() || self.layer_index(&f.layer).is_none() {
                 return Err(format!("fill of {} on {} names something unknown", f.net, f.layer));
+            }
+        }
+        for q in self.couplings.iter().flat_map(|c| &c.nets) {
+            if self.net_index(q).is_none() {
+                return Err(format!("couplings names unknown net {q}"));
             }
         }
         for q in self.near.iter().flatten() {

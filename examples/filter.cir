@@ -1,0 +1,35 @@
+* 1 MHz band-pass filter. Node names are the circuit's net names; GND is node 0.
+* Lines "*vary NAME VALUE TOLERANCE TEMPCO kind" say how each value can differ
+* from one unit to the next (fraction, per degree C). Kinds: part, board.
+* Gain-bandwidth 100 MHz and 2 pF inputs are the OPA354's typical figures. Its
+* spread of 20 % is an assumption that also stands for supply voltage.
+*vary R1 3160   0.01 100e-6 part
+*vary R2 453    0.01 100e-6 part
+*vary R3 6340   0.01 100e-6 part
+*vary C1 100e-12 0.05 30e-6 part
+*vary C2 100e-12 0.05 30e-6 part
+*vary GBW 100e6 0.20 0 part
+Vin src 0 AC 1
+Rs src IN 50
+C6 IN IN_AC 100n
+R1 IN_AC MID {R1}
+R2 MID VREF {R2}
+C1 MID AMP {C1}
+C2 MID INV {C2}
+R3 INV AMP {R3}
+* op amp: one pole at 1 kHz, input capacitances
+Ga 0 pole VREF INV 1
+Ra pole 0 {GBW/1000}
+Ca pole 0 {1/(6.283185307*GBW)}
+Ea AMP 0 pole 0 1
+Cd VREF INV 2p
+Cn INV 0 2p
+Cp VREF 0 2p
+R6 AMP OUT_R 49.9
+C7 OUT_R OUT 100n
+Rl OUT 0 1meg
+* supply and half-supply reference
+Vcc VCC 0 AC 0
+R4 VCC VREF 10k
+R5 VREF 0 10k
+C3 VREF 0 1u

@@ -133,7 +133,9 @@ pub fn to_task(c: &Circuit) -> general::Task {
             holes: c.outline.cutouts.iter().map(|q| pts(q)).collect(),
             sheets: c.layers.iter().map(|l| general::Sheet {
                 solid: if l.kind == LayerKind::Plane { l.net.as_ref().and_then(|n| c.net_index(n)) } else { None },
+                gap_below: l.gap_below,
             }).collect(),
+            permittivity: r.permittivity,
         },
         limits: general::Limits {
             gap: r.clearance,
@@ -176,6 +178,7 @@ pub fn to_task(c: &Circuit) -> general::Task {
         }).collect(),
         attract: c.near.iter().map(|[a, b]| [pin(a), pin(b)]).collect(),
         fills: c.fills.iter().map(|f| (c.net_index(&f.net).unwrap(), c.layer_index(&f.layer).unwrap())).collect(),
+        couplings: c.couplings.iter().map(|q| (c.net_index(&q.nets[0]).unwrap(), c.net_index(&q.nets[1]).unwrap(), q.per_pf)).collect(),
     }
 }
 

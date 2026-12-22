@@ -14,12 +14,18 @@ See `examples/*.json`. Fields: `name`, `layers` (top to bottom; `kind` is
 or an `edge` the part must sit at: `left`, `right`, `top` or `bottom`), `nets` (`name`,
 `current` in amps, `pins` such as `"R1.2"`), `footprints` (pads and the room a
 part needs), and optionally `rules`, `near` (pairs of pins to keep close) and
-`fills`. Unknown fields are refused, so spelling mistakes don't pass silently.
+`fills`, and `couplings`: pairs of nets with `per_pf`, the harm that 1 pF between
+them does, in any unit and with a sign. Adapters can fill these in;
+`adapters/ngspice` uses the frequency shift in %. Unknown fields are
+refused, so spelling mistakes don't pass silently.
 
 ## Design
 
 `format` (`pcb-engine/1`), `violations`, `measures`, the `circuit`, and
 `operations`: the list that rebuilds the board from nothing.
+
+`pcb-engine stray DESIGN.json` lists the capacitance between nets:
+`[{"nets":["INV","AMP"],"pf":0.065}]`.
 
 ## Operations
 

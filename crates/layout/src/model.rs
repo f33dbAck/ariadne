@@ -6,6 +6,8 @@ use std::sync::Arc;
 pub struct Sheet {
     /// Set when the whole sheet belongs to one group and carries no paths.
     pub solid: Option<usize>,
+    /// Distance to the next sheet.
+    pub gap_below: f64,
 }
 
 #[derive(Clone, Debug)]
@@ -13,6 +15,8 @@ pub struct Space {
     pub boundary: Vec<P>,
     pub holes: Vec<Vec<P>>,
     pub sheets: Vec<Sheet>,
+    /// Relative permittivity of what separates the sheets.
+    pub permittivity: f64,
 }
 
 /// Sizes and smallest gaps.
@@ -112,6 +116,9 @@ pub struct Task {
     pub attract: Vec<[(usize, usize); 2]>,
     /// (group, sheet) to fill after routing.
     pub fills: Vec<(usize, usize)>,
+    /// Groups that should not influence each other: (group, group, harm per pF
+    /// between them). Harm adds up with its sign, so effects can cancel.
+    pub couplings: Vec<(usize, usize, f64)>,
 }
 impl Task {
     pub fn face(&self, flipped: bool) -> usize {

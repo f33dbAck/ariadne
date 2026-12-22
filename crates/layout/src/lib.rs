@@ -7,6 +7,7 @@
 pub mod arrange;
 pub mod check;
 pub mod compact;
+pub mod coupling;
 pub mod fill;
 pub mod model;
 pub mod route;

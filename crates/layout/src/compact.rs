@@ -5,6 +5,7 @@
 //! ones are shaken a little and packed again: iterated local search
 //! (Lourenco, Martin and Stutzle 2003) over a small pool of good layouts.
 use crate::arrange::Aim;
+use crate::coupling::harm;
 use crate::model::{Item, Layout, Pose};
 use crate::solve::Solver;
 use maths::geom::{p, poly_area, Bbox};
@@ -18,6 +19,8 @@ pub struct Prices {
     pub area: f64,
     pub joint: f64,
     pub length: f64,
+    /// Per unit of harm from the task's `couplings`.
+    pub harm: f64,
 }
 impl Prices {
     pub fn of(&self, l: &Layout) -> f64 {
@@ -29,6 +32,9 @@ impl Prices {
                 _ => 0.0,
             };
         }
+        if self.harm > 0.0 && !l.task.couplings.is_empty() {
+            c += self.harm * harm(l, 0.2).abs();
+        }
         c
     }
 }
@@ -38,6 +44,8 @@ pub struct Compactor {
     pub prices: Prices,
     /// The space's sides are multiples of this.
     pub grid: f64,
+    /// Keep the space as it is and only improve what is in it.
+    pub keep_space: bool,
     pub tries: u64,
     pub threads: usize,
     pub first_seed: u64,
@@ -58,6 +66,8 @@ pub struct Progress {
     pub height: f64,
     pub joints: usize,
     pub cost: f64,
+    /// From the task's `couplings`, with its sign.
+    pub harm: f64,
 }
 
 struct Candidate {
@@ -110,7 +120,7 @@ impl Compactor {
             if let Some(c) = pool.first().filter(|c| c.cost < best) {
                 let b = Bbox::of(&c.layout.task.space.boundary);
                 let joints = c.layout.items.values().filter(|i| matches!(i, Item::Joint { .. })).count();
-                progress(&Progress { tries: done, width: b.x1 - b.x0, height: b.y1 - b.y0, joints, cost: c.cost });
+                progress(&Progress { tries: done, width: b.x1 - b.x0, height: b.y1 - b.y0, joints, cost: c.cost, harm: harm(&c.layout, 0.2) });
             }
         }
         pool.into_iter().next().map(|c| c.layout).ok_or(CompactError::NothingFound)
@@ -131,10 +141,12 @@ impl Compactor {
             Some(c) => ((c.margin + (rng.f() - 0.6) * 0.2 * self.solver.margin).max(0.0), if rng.f() < 0.5 { c.rim } else { step((c.rim - self.grid).max(0.0)) }),
         };
         let from: Option<Vec<Pose>> = parent.map(|c| c.layout.poses.iter().flatten().copied().collect());
-        let aim = Aim { margin, area_price: Some(0.3 + 1.2 * rng.f()), from: from.as_deref() };
+        let aim = Aim { margin, area_price: if self.keep_space { None } else { Some(0.3 + 1.2 * rng.f()) }, from: from.as_deref() };
         let mut l = start.clone();
         l.poses = self.solver.arranger.arrange(&l, &aim, rng.next())?.into_iter().map(Some).collect();
-        self.wrap(&mut l, rim)?;
+        if !self.keep_space {
+            self.wrap(&mut l, rim)?;
+        }
         // No path can make up for too much area, so don't bother routing.
         if pool.len() == POOL && self.prices.area * poly_area(&l.task.space.boundary) >= pool[POOL - 1].cost {
             return None;

@@ -24,21 +24,34 @@ two-storey building.
 The last line writes `out/filter/filter.kicad_pcb` and the manufacturing files,
 and needs KiCad (tested with 7.0.11) with its footprints, plus `pip install shapely`.
 
+To see what a layout does to a circuit's behaviour (needs ngspice):
+
+    python3 adapters/ngspice/simulate.py weights examples/filter.cir examples/filter_2layer.json
+    target/release/pcb-engine shrink examples/filter_2layer.json --harm-price 300 -o out/small.json
+    python3 adapters/ngspice/simulate.py layout examples/filter.cir out/small.json
+
+The first line only has to be run again when the circuit changes.
+
 ## Test
 
     cargo test
-    python3 -m pytest tests        # needs KiCad, shapely and the release build
+    python3 -m pytest tests        # needs KiCad, ngspice, shapely and the release build
 
 ## State
 
 `solve` finds a layout that works. `shrink` also looks for the smallest and
 cheapest board, no larger than the circuit's outline. Its prices are in
-`crates/pcb/src/design.rs`: area first, then vias, then track length. They are
-stand-ins, not a manufacturer's price list. Electrical performance isn't
-considered yet. Known limits:
+`crates/pcb/src/design.rs`; they are stand-ins, not a manufacturer's price list.
+`--for batch` (the default) counts area first, `--for prototype` keeps the board
+at about 30 x 30 mm, where single boards are cheap, and improves what is on it.
+`--harm-price` makes it also weigh how the layout disturbs the circuit.
+
+Known limits:
 
 - The solver places parts on the front only, in quarter turns. (Parts can be
   fixed, or placed by an operation, on either side and at any angle.)
 - Routing uses a 0.1 mm grid, so gaps finer than that are not exploited.
 - Vias always go through the whole board.
 - Labels printed on the board can overlap; KiCad reports them as warnings.
+- Only stray capacitance between nets is modelled. Track resistance and
+  inductance, component bodies and gaps in planes are left out.

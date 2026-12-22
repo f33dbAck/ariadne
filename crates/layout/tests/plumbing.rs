@@ -18,12 +18,14 @@ fn building() -> Task {
             boundary: vec![p(0., 0.), p(20., 0.), p(20., 8.), p(12., 8.), p(12., 14.), p(0., 14.)],
             holes: vec![vec![p(8., 4.), p(10., 4.), p(10., 7.), p(8., 7.)]],
             sheets: vec![Sheet::default(), Sheet::default()],
+            permittivity: 1.0,
         },
         limits: Limits { gap: 0.2, joint_path_gap: 0.2, joint_radius: 0.3, joint_hole_radius: 0.2, hole_gap: 0.3, edge_gap: 0.2, side_reach: 0.5, fill_gap: 0.2, fill_min_width: 0.25 },
         bodies: vec![machine(0, 1, at(3., 2.)), machine(1, 0, at(17., 3.)), machine(0, 1, upstairs(5., 12.)), machine(2, 2, None), machine(2, 0, None)],
         groups: vec![Group { min_width: vec![0.3, 0.3], width: 0.3, weight: 1.0 }; 3],
         attract: vec![],
         fills: vec![],
+        couplings: vec![],
     }
 }
 

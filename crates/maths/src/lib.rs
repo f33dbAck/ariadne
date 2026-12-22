@@ -4,6 +4,7 @@
 //! [`minimise::Minimiser`]), so a newly published method can be added next to
 //! the current one and swapped in without touching the callers.
 //! Lengths have no unit here.
+pub mod field;
 pub mod geom;
 pub mod graph;
 pub mod minimise;

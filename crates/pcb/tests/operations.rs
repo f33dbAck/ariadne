@@ -1,5 +1,5 @@
 use pcb_engine::board::{Board, Op, Reply};
-use pcb_engine::design::{design, from_json, shrink, to_json, Options};
+use pcb_engine::design::{design, from_json, shrink, stray, to_json, Options, Purpose};
 
 fn tiny() -> Board {
     Board::load(include_str!("../../../examples/tiny.json")).unwrap()
@@ -123,4 +123,43 @@ fn fixed_parts_stay_where_they_are() {
     let q = b.layout.poses[0].unwrap();
     assert_eq!((q.x, q.y, q.rot), (9.0, 8.0, 90.0));
     assert!(b.check().is_empty() && b.measure().board_area_mm2 < 100.0);
+}
+
+#[test]
+fn stray_capacitance_grows_as_tracks_come_closer() {
+    let vcc_gnd = |y: f64| {
+        let mut b = tiny();
+        for (net, y) in [("VCC", 5.0), ("GND", y)] {
+            assert!(op(&mut b, &format!(r#"{{"op":"add_track","net":"{net}","layer":"F.Cu","width":0.2,"path":[[5,{y}],[15,{y}]]}}"#)).ok);
+        }
+        let v = stray(&b, 0.1);
+        assert_eq!(v.as_array().unwrap().len(), 1);
+        v[0]["pf"].as_f64().unwrap()
+    };
+    let (near, far) = (vcc_gnd(5.4), vcc_gnd(9.0));
+    assert!(near > 1.5 * far && far > 0.0, "{near} {far}");
+}
+
+#[test]
+fn couplings_must_name_real_nets() {
+    let bad = include_str!("../../../examples/filter_2layer.json").replacen(r#""MID",
+    "INV""#, r#""MID",
+    "NOPE""#, 1);
+    assert!(Board::load(&bad).err().unwrap().contains("NOPE"));
+}
+
+#[test]
+fn prototypes_keep_an_ordinary_size_and_harm_can_be_priced() {
+    let run = |harm_price| {
+        let mut b = Board::load(include_str!("../../../examples/filter_2layer.json")).unwrap();
+        let mut opt = Options { purpose: Purpose::Prototype, harm_price, attempts: 32, ..Default::default() };
+        opt.arrange.steps = 40_000;
+        let mut harm = 0.0;
+        shrink(&mut b, &opt, |p| harm = p.harm).unwrap();
+        assert!(b.check().is_empty());
+        assert_eq!(b.circuit.outline.points[2], [30.1, 30.0]);
+        harm.abs()
+    };
+    let (free, priced) = (run(0.0), run(1000.0));
+    assert!(priced < free, "{priced} {free}");
 }
