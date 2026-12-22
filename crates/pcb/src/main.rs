@@ -1,23 +1,23 @@
-use pcb_engine::board::{Board, Op};
-use pcb_engine::design::{design, shrink, stray, Purpose, from_json, to_json, Options};
+use ariadne::board::{Board, Op};
+use ariadne::design::{design, shrink, stray, Purpose, from_json, to_json, Options};
 use std::io::{BufRead, Write};
 use std::process::ExitCode;
 
-const HELP: &str = "pcb-engine: calculates a circuit board layout from a circuit
+const HELP: &str = "ariadne: calculates a circuit board layout from a circuit
 
-  pcb-engine solve CIRCUIT.json [-o DESIGN.json] [--seed N] [--attempts N] [--threads N]
+  ariadne solve CIRCUIT.json [-o DESIGN.json] [--seed N] [--attempts N] [--threads N]
                                 [--margin MM] [--steps N]
       Places and routes the circuit. Exits with 1 if no valid layout is found.
-  pcb-engine shrink CIRCUIT.json [same options] [--for batch|prototype] [--harm-price X]
+  ariadne shrink CIRCUIT.json [same options] [--for batch|prototype] [--harm-price X]
       Also makes the board as small and cheap as it can, treating the outline
       as the largest size allowed. More attempts give better boards.
       --for prototype keeps to the size range that is cheap to order singly.
       --harm-price also weighs the circuit's couplings, X mm2 per unit.
-  pcb-engine stray DESIGN.json [STEP]
+  ariadne stray DESIGN.json [STEP]
       Lists the stray capacitance between nets in pF.
-  pcb-engine check DESIGN.json
+  ariadne check DESIGN.json
       Rebuilds a design and checks it again. Exits with 1 if a rule is broken.
-  pcb-engine ops CIRCUIT.json
+  ariadne ops CIRCUIT.json
       Reads one operation per line (JSON) and answers each with one line (JSON).
 
 See docs/INTERFACE.md for the formats.";

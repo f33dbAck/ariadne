@@ -62,7 +62,7 @@ def area(board, pts, layers):
 
 
 def export(design, path):
-    if design["format"] != "pcb-engine/1":
+    if design["format"] != "ariadne/1":
         sys.exit("unknown design format")
     circuit = design["circuit"]
     rules, ops = circuit["rules"], design["operations"]

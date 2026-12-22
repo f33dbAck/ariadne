@@ -18,7 +18,7 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from itertools import combinations
 
-ENGINE = pathlib.Path(__file__).resolve().parents[2] / "target/release/pcb-engine"
+ENGINE = pathlib.Path(__file__).resolve().parents[2] / "target/release/ariadne"
 RUNS = 300
 TEMPERATURES = (-20.0, 70.0)
 # Board material and thickness move all stray capacitance together.

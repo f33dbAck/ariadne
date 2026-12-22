@@ -8,7 +8,7 @@ use layout::solve::{Failure, Solver};
 use maths::graph::AStar;
 use serde_json::{json, Value};
 
-pub const FORMAT: &str = "pcb-engine/1";
+pub const FORMAT: &str = "ariadne/1";
 
 #[derive(Clone, Copy, Debug)]
 pub struct Options {

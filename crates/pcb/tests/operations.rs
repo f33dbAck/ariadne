@@ -1,5 +1,5 @@
-use pcb_engine::board::{Board, Op, Reply};
-use pcb_engine::design::{design, from_json, shrink, stray, to_json, Options, Purpose};
+use ariadne::board::{Board, Op, Reply};
+use ariadne::design::{design, from_json, shrink, stray, to_json, Options, Purpose};
 
 fn tiny() -> Board {
     Board::load(include_str!("../../../examples/tiny.json")).unwrap()

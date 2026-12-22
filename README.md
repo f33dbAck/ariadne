@@ -1,7 +1,7 @@
-# Geometry engine
+# Ariadne
 
-Arranges bodies in a space and links them with paths, under limits on how close
-things may come. Its first use is laying out circuit boards.
+A geometry engine. It arranges bodies in a space and links them with paths,
+under limits on how close things may come. Its first use is laying out circuit boards.
 
 | Layer | Folder | Knows about |
 | --- | --- | --- |
@@ -18,7 +18,7 @@ two-storey building.
 ## Use
 
     cargo build --release
-    target/release/pcb-engine solve examples/filter_4layer.json -o out/filter.json
+    target/release/ariadne solve examples/filter_4layer.json -o out/filter.json
     python3 adapters/kicad/verify.py out/filter.json examples/filter_4layer.json out/filter
 
 The last line writes `out/filter/filter.kicad_pcb` and the manufacturing files,
@@ -27,7 +27,7 @@ and needs KiCad (tested with 7.0.11) with its footprints, plus `pip install shap
 To see what a layout does to a circuit's behaviour (needs ngspice):
 
     python3 adapters/ngspice/simulate.py weights examples/filter.cir examples/filter_2layer.json
-    target/release/pcb-engine shrink examples/filter_2layer.json --harm-price 300 -o out/small.json
+    target/release/ariadne shrink examples/filter_2layer.json --harm-price 300 -o out/small.json
     python3 adapters/ngspice/simulate.py layout examples/filter.cir out/small.json
 
 The first line only has to be run again when the circuit changes.

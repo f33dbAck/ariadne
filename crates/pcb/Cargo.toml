@@ -1,5 +1,5 @@
 [package]
-name = "pcb-engine"
+name = "ariadne"
 version.workspace = true
 edition.workspace = true
 description = "Describes circuit boards to the layout engine, and its answers as circuit boards"

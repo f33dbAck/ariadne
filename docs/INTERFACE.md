@@ -21,15 +21,15 @@ refused, so spelling mistakes don't pass silently.
 
 ## Design
 
-`format` (`pcb-engine/1`), `violations`, `measures`, the `circuit`, and
+`format` (`ariadne/1`), `violations`, `measures`, the `circuit`, and
 `operations`: the list that rebuilds the board from nothing.
 
-`pcb-engine stray DESIGN.json` lists the capacitance between nets:
+`ariadne stray DESIGN.json` lists the capacitance between nets:
 `[{"nets":["INV","AMP"],"pf":0.065}]`.
 
 ## Operations
 
-`pcb-engine ops CIRCUIT.json` reads one operation per line and answers each with
+`ariadne ops CIRCUIT.json` reads one operation per line and answers each with
 one line. Agents can use it to build or change a board step by step.
 
 | Operation | Example |

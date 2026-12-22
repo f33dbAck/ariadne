@@ -12,7 +12,7 @@ ROOT = pathlib.Path(__file__).parent.parent
 sys.path.insert(0, str(ROOT / "adapters/kicad"))
 from verify import verify  # noqa: E402
 
-ENGINE = ROOT / "target/release/pcb-engine"
+ENGINE = ROOT / "target/release/ariadne"
 BOARDS = ["tiny", "filter_2layer", "filter_4layer"]
 
 
