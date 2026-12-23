@@ -267,6 +267,21 @@ pub struct Circuit {
     pub couplings: Vec<Coupling>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub blocks: Vec<Block>,
+    /// Nets that run side by side, such as the two lines of a USB port.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pairs: Vec<Pair>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Pair {
+    pub nets: [String; 2],
+    /// Between the two tracks.
+    pub gap: f64,
+    /// Largest difference in length.
+    pub max_skew: f64,
+    /// How far either track may run without the other beside it.
+    pub max_loose: f64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -378,6 +393,23 @@ impl Circuit {
         for q in self.near.iter().flatten() {
             if !pins.contains(q) {
                 return Err(format!("near uses {q}, which doesn't exist"));
+            }
+        }
+        let mut paired = HashSet::new();
+        for q in &self.pairs {
+            for n in &q.nets {
+                if self.net_index(n).is_none() {
+                    return Err(format!("pairs names unknown net {n}"));
+                }
+                if !paired.insert(n) {
+                    return Err(format!("net {n} is in more than one pair"));
+                }
+                if self.fills.iter().any(|f| f.net == *n) || self.layers.iter().any(|l| l.net.as_ref() == Some(n)) {
+                    return Err(format!("net {n} has a fill or a plane, so it can't be in a pair"));
+                }
+            }
+            if q.gap < self.rules.clearance {
+                return Err(format!("the pair {} and {} is closer than the clearance", q.nets[0], q.nets[1]));
             }
         }
         let mut taken = HashSet::new();

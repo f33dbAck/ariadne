@@ -118,6 +118,18 @@ pub struct Group {
     pub weight: f64,
 }
 
+/// Two groups whose paths run side by side and are about equally long.
+#[derive(Clone, Copy, Debug)]
+pub struct Pair {
+    pub groups: [usize; 2],
+    /// Between the two paths where they run together.
+    pub gap: f64,
+    /// Largest difference in length between any two stages (see `pair`).
+    pub max_skew: f64,
+    /// How far either path may run without the other beside it.
+    pub max_loose: f64,
+}
+
 /// What has to be solved. Doesn't change while solving.
 #[derive(Clone, Debug)]
 pub struct Task {
@@ -135,6 +147,7 @@ pub struct Task {
     /// Groups that are linked later, by a fill. For now each terminal only
     /// needs a free way to a spot for a joint, or to the boundary.
     pub later: Vec<usize>,
+    pub pairs: Vec<Pair>,
     /// Groups that should not influence each other: (group, group, harm per pF
     /// between them). Harm adds up with its sign, so effects can cancel.
     pub couplings: Vec<(usize, usize, f64)>,

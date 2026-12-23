@@ -1,5 +1,5 @@
 use ariadne::board::{Board, Op, Reply};
-use ariadne::circuit::{Block, Circuit};
+use ariadne::circuit::{Block, Circuit, Pair};
 use ariadne::design::{design, from_json, shrink, stray, to_json, Options, Purpose};
 
 fn tiny() -> Board {
@@ -207,4 +207,27 @@ fn blocks_are_checked_and_laid_out_together() {
     let at = |name: &str| b.layout.poses[b.circuit.parts.iter().position(|q| q.r#ref == name).unwrap()].unwrap();
     let (u, k) = (at("U1"), at("C4"));
     assert!((u.x - k.x).hypot(u.y - k.y) < 6.0);
+}
+
+#[test]
+fn pairs_are_matched_measured_and_validated() {
+    let mut c = tiny().circuit;
+    let names: Vec<String> = c.nets.iter().map(|n| n.name.clone()).filter(|n| !c.fills.iter().any(|f| f.net == *n)).take(2).collect();
+    let pair = |a: &str, b: &str, gap| Pair { nets: [a.into(), b.into()], gap, max_skew: 1.0, max_loose: 30.0 };
+    for (bad, why) in [
+        (vec![pair(&names[0], "nope", 0.3)], "unknown net nope"),
+        (vec![pair(&names[0], &names[0], 0.3)], "more than one pair"),
+        (vec![pair(&names[0], &names[1], 0.01)], "clearance"),
+    ] {
+        c.pairs = bad;
+        let e = Board::load(&serde_json::to_string(&c).unwrap()).unwrap_err();
+        assert!(e.contains(why), "{e}");
+    }
+    c.pairs = vec![pair(&names[0], &names[1], 0.3)];
+    let mut b = Board::load(&serde_json::to_string(&c).unwrap()).unwrap();
+    assert_eq!(b.measure().pairs[0].skew_mm, None);
+    design(&mut b, &Options::default()).unwrap();
+    assert!(b.check().is_empty());
+    let again = from_json(&to_json(&b, None).to_string()).unwrap();
+    assert!(again.measure().pairs[0].skew_mm.unwrap() <= 1.0);
 }

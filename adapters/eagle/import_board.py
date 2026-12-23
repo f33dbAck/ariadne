@@ -218,7 +218,7 @@ def convert(path, settings):
         "rules": settings["rules"],
         "outline": {"points": points, "cutouts": holes},
         "footprints": footprints, "parts": parts, "nets": nets,
-        "fills": settings["fills"], "near": settings["near"], "blocks": settings["blocks"],
+        "fills": settings["fills"], "near": settings["near"], "blocks": settings["blocks"], "pairs": settings["pairs"],
     }
     return circuit, {"track_length_mm": round(length, 1), "vias": vias, "parts": len(parts)}
 

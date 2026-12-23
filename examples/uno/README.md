@@ -26,4 +26,12 @@ To make `uno.json` again from the original:
     python3 -I adapters/eagle/import_board.py UNO-TH_Rev3e.brd examples/uno/settings.json examples/uno/uno.json
 
 `settings.json` holds what the board file doesn't say: which parts are fixed, the
-assumed currents, the sizes the maker must keep to, which pins should be close together, and the blocks.
+assumed currents, the sizes the maker must keep to, which pins should be close together, the blocks, and the two USB pairs.
+
+**USB.** D+ and D- run as a pair from the connector past the protection parts to
+the series resistors, and again from there to the chip. Their lengths may differ
+by 2.5 mm on each stretch, the figure in Renesas' [full-speed USB
+guidelines](https://renesas.com/en/document/apn/full-speed-usb-guidelines-full-speed-usb20-board-design-rev100).
+How far they may run apart (15 and 5 mm) is our own choice; most of it is the way
+in and out of the connector and the two separate protection parts. The 90 ohm
+those guidelines also ask for is not aimed at.

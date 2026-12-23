@@ -1,5 +1,6 @@
 //! Widens finished paths where there is room. Routing at one narrow width and
 //! widening later lets a wide path still squeeze in at a crowded terminal.
+//! Pairs keep the width they were matched with.
 use crate::check::things;
 use crate::model::{Item, Layout};
 use maths::geom::{ring, Shape, P};
@@ -13,7 +14,7 @@ pub fn widen(l: &mut Layout) {
     let task = l.task.clone();
     let (sp, lim) = (&task.space, &task.limits);
     let rims: Vec<Shape> = std::iter::once(&sp.boundary).chain(&sp.holes).map(|r| ring(r)).collect();
-    let paths: Vec<u32> = l.items.iter().filter(|(_, i)| matches!(i, Item::Path { group, width, .. } if task.groups[*group].best_width > *width)).map(|(k, _)| *k).collect();
+    let paths: Vec<u32> = l.items.iter().filter(|(_, i)| matches!(i, Item::Path { group, width, .. } if task.groups[*group].best_width > *width && !task.pairs.iter().any(|q| q.groups.contains(group)))).map(|(k, _)| *k).collect();
     for id in paths {
         // Looked up again each time, as earlier paths may be wider by now.
         let around = things(l);

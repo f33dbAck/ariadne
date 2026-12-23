@@ -7,7 +7,7 @@ use layout::model::*;
 use layout::nest::{Cluster, Nest};
 use layout::route::{Negotiated, RouteOptions};
 use layout::solve::Solver;
-use maths::geom::{p, Shape};
+use maths::geom::{p, Shape, P};
 use maths::graph::{AStar, Dijkstra, ShortestPath};
 
 fn building() -> Task {
@@ -29,6 +29,7 @@ fn building() -> Task {
         fills: vec![],
         exits: vec![],
         later: vec![],
+        pairs: vec![],
         couplings: vec![],
     }
 }
@@ -37,7 +38,7 @@ fn solver<S: ShortestPath + 'static>() -> Solver {
     Solver {
         margin: 0.6,
         arranger: Box::new(Shuffle { options: ArrangeOptions { steps: 30_000, grid: 0.1, crossing_cost: 5.0 } }),
-        router: Box::new(Negotiated::<S>::new(RouteOptions { grid: 0.1, joint_cost: 2.0, tries_per_group: 30 })),
+        router: Box::new(Negotiated::<S>::new(RouteOptions { grid: 0.1, joint_cost: 2.0, tries_per_group: 30, loose_cost: 1.5 })),
     }
 }
 
@@ -124,13 +125,13 @@ fn links_in_the_way_are_made_again() {
     t.bodies[1].room = [-5.4, -0.4, -1.1, 0.4];
     let mut l = Layout::new(t);
     use layout::route::Router;
-    Negotiated::<AStar>::new(RouteOptions { grid: 0.1, joint_cost: 2.0, tries_per_group: 30 }).route(&mut l).unwrap();
+    Negotiated::<AStar>::new(RouteOptions { grid: 0.1, joint_cost: 2.0, tries_per_group: 30, loose_cost: 1.5 }).route(&mut l).unwrap();
     assert!(check(&l).is_empty(), "{:?}", check(&l));
     // Left alone, the same pipe is kept exactly as it came.
     let mut t = l.task.as_ref().clone();
     t.bodies.truncate(1);
     let mut l = Layout::new(t);
-    Negotiated::<AStar>::new(RouteOptions { grid: 0.1, joint_cost: 2.0, tries_per_group: 30 }).route(&mut l).unwrap();
+    Negotiated::<AStar>::new(RouteOptions { grid: 0.1, joint_cost: 2.0, tries_per_group: 30, loose_cost: 1.5 }).route(&mut l).unwrap();
     assert!(matches!(l.items.values().collect::<Vec<_>>()[..], [Item::Path { points, .. }] if points.len() == 5));
 }
 
@@ -146,4 +147,52 @@ fn paths_widen_only_where_there_is_room() {
     assert_eq!(check(&l).len(), before);
     let widths: Vec<f64> = l.items.values().filter_map(|i| if let Item::Path { width, .. } = i { Some(*width) } else { None }).collect();
     assert!(widths.iter().any(|w| *w < 0.9) && widths.iter().any(|w| (*w - 1.0).abs() < 1e-9), "{widths:?}");
+}
+
+/// A flow and a return pipe from a boiler, past a wall, to a radiator whose
+/// ports are the other way round.
+fn heating() -> Layout {
+    let mut t = building();
+    t.space.boundary = vec![p(0., 0.), p(30., 0.), p(30., 14.), p(0., 14.)];
+    t.space.holes = vec![vec![p(12., 0.5), p(14., 0.5), p(14., 9.), p(12., 9.)]];
+    let machine = |a, b, x, y, rot| {
+        let port = |x, group| Terminal { at: p(x, 0.0), shape: Shape::disc(p(x, 0.0), 0.3), hole_radius: 0.0, group: Some(group) };
+        Body { room: [-1.5, -0.8, 1.5, 0.8], terminals: vec![port(-1.0, a), port(1.0, b)], fixed: Some(Pose { x, y, rot, flipped: false }), against: None, links: vec![] }
+    };
+    t.bodies = vec![machine(0, 1, 4., 4., 90.0), machine(0, 1, 25., 4., 90.0)];
+    t.groups.truncate(2);
+    t.pairs = vec![Pair { groups: [0, 1], gap: 0.3, max_skew: 0.3, max_loose: 6.0 }];
+    Layout::new(t)
+}
+
+#[test]
+fn a_pair_runs_side_by_side_and_equally_long() {
+    let s = solver::<AStar>().finish(heating()).unwrap_or_else(|e| panic!("{e:?}"));
+    let m = layout::pair::matches(&s, &s.task.pairs[0]);
+    assert_eq!(m.len(), 1);
+    assert!(m[0].skew() <= 0.3 && m[0].loose <= 6.0 && m[0].length[0] > 21.0, "{m:?}");
+    // Without the pair they take no notice of each other.
+    let mut t = (*heating().task).clone();
+    let pair = t.pairs.pop().unwrap();
+    let s = solver::<AStar>().finish(Layout::new(t)).unwrap_or_else(|e| panic!("{e:?}"));
+    assert!(layout::pair::matches(&s, &pair)[0].loose > 20.0);
+}
+
+#[test]
+fn a_pair_that_strays_is_refused() {
+    let with = |second: Vec<P>| {
+        let mut l = heating();
+        l.add(Item::Path { group: 0, sheet: 0, width: 0.3, points: vec![p(4., 5.), p(4., 10.), p(25., 10.), p(25., 5.)] });
+        l.add(Item::Path { group: 1, sheet: 0, width: 0.3, points: second });
+        check(&l).into_iter().map(|i| (i.rule, i.actual.unwrap_or(0.0))).collect::<Vec<_>>()
+    };
+    let near = [p(4., 3.), p(3.4, 3.), p(3.4, 10.6), p(25.6, 10.6), p(25.6, 3.), p(25., 3.)];
+    let size = |v: &[(Rule, f64)], r: Rule| v.iter().find(|q| q.0 == r).map(|q| q.1);
+    // 31.0 against 38.6 long.
+    let v = with(near.to_vec());
+    assert!((size(&v, Rule::Unmatched).unwrap() - 7.6).abs() < 1e-6, "{v:?}");
+    assert_eq!(size(&v, Rule::Apart), None, "{v:?}");
+    // Two metres off for most of the way.
+    let v = with(vec![p(4., 3.), p(2., 3.), p(2., 12.), p(27., 12.), p(27., 3.), p(25., 3.)]);
+    assert!(size(&v, Rule::Apart).unwrap() > 20.0, "{v:?}");
 }

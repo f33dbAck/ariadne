@@ -38,7 +38,7 @@ impl Default for Options {
             purpose: Purpose::Batch,
             harm_price: 0.0,
             arrange: ArrangeOptions { steps: 200_000, grid: 0.1, crossing_cost: 5.0 },
-            route: RouteOptions { grid: 0.1, joint_cost: 2.0, tries_per_group: 8 },
+            route: RouteOptions { grid: 0.1, joint_cost: 2.0, tries_per_group: 8, loose_cost: 1.5 },
             block_attempts: 160,
         }
     }

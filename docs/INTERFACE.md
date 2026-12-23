@@ -19,6 +19,14 @@ them does, in any unit and with a sign. Adapters can fill these in;
 `adapters/ngspice` uses the frequency shift in %. Unknown fields are
 refused, so spelling mistakes don't pass silently.
 
+`pairs` lists nets that run side by side and are equally long, for example
+`{"nets": ["D-", "D+"], "gap": 0.3, "max_skew": 2.5, "max_loose": 15}`: the gap
+between the two tracks, the largest difference in length, and how far either may
+run without the other beside it, all in mm. The rules are `pair_skew` and
+`pair_apart`, and `measures.pairs` gives the figures. Lengths are compared between
+any two *stages*, a stage being a pin of each net, on the same part if there is
+one and otherwise the nearest.
+
 `blocks` lists parts to lay out on their own first, for example
 `{"name": "power", "parts": ["U1", "C1"], "blocks": [...]}`. A pad's `drill` is the
 longer side of its hole; `slot` gives both sides if it isn't round.

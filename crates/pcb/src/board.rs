@@ -4,6 +4,7 @@
 //! the same ones. A finished design is simply the list of operations.
 use crate::circuit::*;
 use layout::check::{self, Issue, Rule, What};
+use layout::pair::{matches, Match};
 use layout::model::{self as general, Blocks, Item, Layout};
 use maths::geom::{poly_area, P};
 use serde::{Deserialize, Serialize};
@@ -94,6 +95,20 @@ pub struct Measures {
     pub labels_placed: usize,
     pub smallest_gap_mm: Option<f64>,
     pub net_length_mm: BTreeMap<String, f64>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub pairs: Vec<PairMeasures>,
+}
+
+/// The worst figures of a pair over all its stages; none if it isn't linked yet.
+#[derive(Clone, Debug, Default, Serialize, PartialEq)]
+pub struct PairMeasures {
+    pub nets: [String; 2],
+    /// Largest difference in length.
+    pub skew_mm: Option<f64>,
+    /// Longest stretch without the other track beside it.
+    pub loose_mm: Option<f64>,
+    /// The longest way along either track.
+    pub length_mm: Option<f64>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -192,6 +207,7 @@ pub fn to_task(c: &Circuit) -> general::Task {
         fills: c.fills.iter().map(|f| (c.net_index(&f.net).unwrap(), c.layer_index(&f.layer).unwrap())).collect(),
         exits: vec![],
         later: vec![],
+        pairs: c.pairs.iter().map(|q| general::Pair { groups: [0, 1].map(|k| c.net_index(&q.nets[k]).unwrap()), gap: q.gap, max_skew: q.max_skew, max_loose: q.max_loose }).collect(),
         couplings: c.couplings.iter().map(|q| (c.net_index(&q.nets[0]).unwrap(), c.net_index(&q.nets[1]).unwrap(), q.per_pf)).collect(),
     }
 }
@@ -377,6 +393,8 @@ impl Board {
             Rule::HoleGap => ("hole_to_hole", format!("the holes of {a} and {b} are too close")),
             Rule::Touching => ("short", format!("{a} touches {b}")),
             Rule::Gap => ("clearance", format!("{a} is too close to {b}")),
+            Rule::Unmatched => ("pair_skew", format!("the pair's tracks from {a} to {b} differ too much in length")),
+            Rule::Apart => ("pair_apart", format!("the pair's tracks from {a} to {b} run apart for too long")),
             Rule::NotLinked => ("not_connected", format!("{a} is not connected to {b}")),
         };
         Violation { rule, message, at: i.at.map(|q| q.into()), actual: i.actual, required: i.required }
@@ -407,6 +425,11 @@ impl Board {
                 Item::Joint { .. } => m.vias += 1,
                 _ => {}
             }
+        }
+        for (q, pair) in self.circuit.pairs.iter().zip(&self.layout.task.pairs) {
+            let all = matches(&self.layout, pair);
+            let most = |f: fn(&Match) -> f64| all.iter().map(f).max_by(f64::total_cmp).map(|v| (v * 1e3).round() / 1e3);
+            m.pairs.push(PairMeasures { nets: q.nets.clone(), skew_mm: most(Match::skew), loose_mm: most(|m| m.loose), length_mm: most(|m| m.length[0].max(m.length[1])) });
         }
         m
     }

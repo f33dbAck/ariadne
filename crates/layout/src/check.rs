@@ -1,6 +1,7 @@
 //! Lists every broken limit and missing link, with where it is.
 use crate::fill::FillMap;
 use crate::model::{Item, Layout};
+use crate::pair::{matches, Match};
 use maths::geom::{in_polygon, p, ring, Bbox, Shape, EPS, P};
 use maths::graph::DisjointSets;
 use std::collections::HashMap;
@@ -29,6 +30,10 @@ pub enum Rule {
     Gap,
     /// Two terminals of one group are not linked.
     NotLinked,
+    /// The two paths of a pair differ too much in length.
+    Unmatched,
+    /// The two paths of a pair run apart for too long.
+    Apart,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -240,6 +245,17 @@ pub fn check(l: &Layout) -> Vec<Issue> {
                 add(Rule::NotLinked, q.what, Some(c[k].what), Some(q.at), None);
             }
         }
+    }
+    for pair in &task.pairs {
+        let of = |r: (usize, usize)| What::Terminal(r.0, r.1);
+        let all = matches(l, pair);
+        let add = |rule, m: Option<&Match>, size: fn(&Match) -> f64, most: f64, out: &mut Vec<Issue>| {
+            if let Some(m) = m.filter(|m| size(m) > most + EPS) {
+                out.push(Issue { rule, what: of(m.from[0]), other: Some(of(m.to[0])), at: None, actual: Some(size(m)), required: Some(most) });
+            }
+        };
+        add(Rule::Unmatched, all.iter().max_by(|a, b| a.skew().total_cmp(&b.skew())), Match::skew, pair.max_skew, &mut out);
+        add(Rule::Apart, all.iter().max_by(|a, b| a.loose.total_cmp(&b.loose)), |m| m.loose, pair.max_loose, &mut out);
     }
     out
 }

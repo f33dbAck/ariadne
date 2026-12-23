@@ -12,6 +12,7 @@ pub mod fill;
 pub mod label;
 pub mod model;
 pub mod nest;
+pub mod pair;
 pub mod route;
 pub mod solve;
 pub mod widen;

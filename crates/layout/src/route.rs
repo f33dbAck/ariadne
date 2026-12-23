@@ -2,7 +2,8 @@
 //! cut through another group's paths at a price; the group it cut is then
 //! mended, and disputed spots become dearer each time.
 use crate::fill::grid_dims;
-use crate::model::{Item, Layout, Limits, Placed};
+use crate::model::{Item, Layout, Limits, Pair, Placed};
+use crate::pair::{bumps, compare, Line, Match};
 use maths::geom::{in_polygon, p, ring, Bbox, Shape, EPS, P};
 use maths::graph::{DisjointSets, Graph, ShortestPath};
 use std::collections::{HashMap, VecDeque};
@@ -14,12 +15,17 @@ pub struct RouteOptions {
     pub joint_cost: f64,
     /// Give up after this many routings per group, and 100 more.
     pub tries_per_group: usize,
+    /// Extra price of path that isn't beside its partner, per length.
+    pub loose_cost: f64,
 }
 impl Default for RouteOptions {
     fn default() -> Self {
-        RouteOptions { grid: 0.1, joint_cost: 2.0, tries_per_group: 8 }
+        RouteOptions { grid: 0.1, joint_cost: 2.0, tries_per_group: 8, loose_cost: 1.5 }
     }
 }
+
+/// How often a pair that breaks its limits is pulled together again.
+const PAIR_ROUNDS: usize = 6;
 
 struct PathOn {
     sheet: usize,
@@ -39,6 +45,10 @@ impl Routed {
         let near = |a: &Shape, b: &Shape| a.bbox().gap(&b.bbox()) <= EPS && a.gap(b) <= EPS;
         self.paths.iter().any(|a| o.paths.iter().any(|b| a.sheet == b.sheet && near(&a.shape, &b.shape)) || o.joints.iter().any(|&v| near(&a.shape, &joint(v))))
             || self.joints.iter().any(|&v| o.paths.iter().any(|b| near(&b.shape, &joint(v))) || o.joints.iter().any(|&w| near(&joint(v), &joint(w))))
+    }
+
+    fn copy(&self) -> Routed {
+        Routed { paths: self.paths.iter().map(|t| PathOn { sheet: t.sheet, shape: t.shape.clone() }).collect(), joints: self.joints.clone(), brought: self.brought }
     }
 
     fn length(&self) -> f64 {
@@ -113,6 +123,16 @@ struct Taken {
     joint: Vec<u16>,
 }
 
+/// How good a pair's links are; lower is better.
+#[derive(Clone, Copy, PartialEq, PartialOrd)]
+struct Price {
+    /// By how much they break the pair's limits.
+    broken: f64,
+    cost: f64,
+    /// Largest difference in length.
+    skew: f64,
+}
+
 struct Run<'a, S> {
     l: &'a Layout,
     opt: RouteOptions,
@@ -137,6 +157,10 @@ struct Run<'a, S> {
     /// Kept up to date with all links except those of the group being routed.
     taken: Taken,
     history: Vec<f32>,
+    /// Spots right beside the partner of the group being routed; empty if there is none.
+    beside: Vec<bool>,
+    /// What path that isn't beside costs extra at present.
+    loose: f64,
     finder: S,
 }
 
@@ -157,7 +181,7 @@ impl<'a, S: ShortestPath> Run<'a, S> {
         let mut r = Run {
             l, opt, x0: bb.x0, y0: bb.y0, nx, ny, sheets, terminals: l.placed(), width,
             rim: vec![], allowed: vec![], pieces: pieces(l), exits: task.groups.iter().map(|_| Routed::default()).collect(),
-            widths, width_of, taken, history: vec![0.0; n], finder: S::default(),
+            widths, width_of, taken, history: vec![0.0; n], beside: vec![], loose: 0.0, finder: S::default(),
         };
         let rings: Vec<Shape> = std::iter::once(&task.space.boundary).chain(&task.space.holes).map(|q| ring(q)).collect();
         r.rim = (0..nx * ny).map(|k| {
@@ -365,6 +389,8 @@ impl<'a, S: ShortestPath> Run<'a, S> {
             goals,
             goal_box,
             strict: price == f32::INFINITY,
+            beside: &self.beside,
+            loose: self.loose as f32,
             to_solid,
         };
         let (mut path, _) = self.finder.find(&g, starts)?;
@@ -416,8 +442,28 @@ impl<'a, S: ShortestPath> Run<'a, S> {
         done
     }
 
+    /// Marks the spots where a path would run beside the group's partner.
+    fn see_partner(&mut self, group: usize) {
+        self.beside.clear();
+        let Some(pair) = self.l.task.pairs.iter().find(|q| q.groups.contains(&group)) else { return };
+        let other = pair.groups[(pair.groups[0] == group) as usize];
+        if self.pieces[other].iter().all(|o| o.paths.is_empty()) {
+            return;
+        }
+        let (cells, half) = (self.cells(), self.width[group] / 2.0);
+        let mut v = vec![false; cells * self.sheets.len()];
+        for (reach, on) in [(half + pair.gap * 1.25, true), (half + pair.gap - 1e-3, false)] {
+            for t in self.pieces[other].iter().flat_map(|o| &o.paths) {
+                let l = self.sheets.iter().position(|&q| q == t.sheet).unwrap();
+                self.near(&t.shape, reach, |k| v[l * cells + k] = on);
+            }
+        }
+        self.beside = v;
+    }
+
     fn link(&mut self, group: usize, price: f32) -> Result<(), RouteError> {
         self.exits[group] = Routed::default();
+        self.see_partner(group);
         let later = self.l.task.later.contains(&group);
         let has_solid = self.l.task.has_solid_sheet(group) || later;
         let terms: Vec<Placed> = self.terminals.iter().filter(|t| t.group == Some(group)).cloned().collect();
@@ -565,8 +611,54 @@ impl<'a, S: ShortestPath> Run<'a, S> {
         }).collect();
         order.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
         let mut queue: VecDeque<usize> = order.into_iter().map(|q| q.1).collect();
+        // The second of a pair follows right after the first.
+        for q in &self.l.task.pairs {
+            let at = |v: &VecDeque<usize>, g| v.iter().position(|&k| k == g);
+            if let (Some(i), Some(j)) = (at(&queue, q.groups[0]), at(&queue, q.groups[1])) {
+                let g = queue.remove(i.max(j)).unwrap();
+                queue.insert(i.min(j) + 1, g);
+            }
+        }
         // What isn't settled by then goes round in circles, as a rule.
-        let limit = 100 + n * self.opt.tries_per_group;
+        let mut done = self.settle(queue, n, 100 + n * self.opt.tries_per_group)?;
+        // Pairs come together only now: beside each other from the start, they
+        // would make a tight spot much harder to settle.
+        for pair in &self.l.task.pairs {
+            for round in 0..PAIR_ROUNDS {
+                let before = (self.price_of(pair), self.snapshot());
+                if round > 0 && before.0.broken == 0.0 {
+                    break;
+                }
+                // Either may go first, and later rounds pull harder.
+                self.loose = self.opt.loose_cost * (1 + round / 2) as f64;
+                let mut first = pair.groups;
+                if round % 2 == 1 {
+                    first.reverse();
+                }
+                for g in first {
+                    self.mark(g, -1);
+                    self.pieces[g].retain(|o| o.brought);
+                    self.mark(g, 1);
+                }
+                let settled = self.settle(first.into(), n, 100);
+                done += settled.as_ref().map_or(100, |d| *d);
+                if settled.is_ok() {
+                    self.tidy_pair(pair);
+                    self.match_lengths(pair, n);
+                }
+                if settled.is_err() || !(self.price_of(pair) < before.0) {
+                    self.restore(before.1);
+                }
+            }
+        }
+        for group in (0..self.pieces.len()).filter(|g| !self.l.task.pairs.iter().any(|q| q.groups.contains(g))) {
+            self.tidy(group);
+        }
+        Ok(done)
+    }
+
+    /// Routes the groups in the queue, and whatever they cut, until no conflict is left.
+    fn settle(&mut self, mut queue: VecDeque<usize>, n: usize, limit: usize) -> Result<usize, RouteError> {
         let mut done = 0;
         while let Some(group) = queue.pop_front() {
             if done >= limit {
@@ -581,10 +673,20 @@ impl<'a, S: ShortestPath> Run<'a, S> {
                 }
             }
         }
-        for group in 0..self.pieces.len() {
-            self.tidy(group);
-        }
         Ok(done)
+    }
+
+    fn snapshot(&self) -> Vec<(Vec<Routed>, Routed)> {
+        self.pieces.iter().zip(&self.exits).map(|(p, e)| (p.iter().map(Routed::copy).collect(), e.copy())).collect()
+    }
+
+    fn restore(&mut self, v: Vec<(Vec<Routed>, Routed)>) {
+        for (g, (pieces, exit)) in v.into_iter().enumerate() {
+            self.mark(g, -1);
+            self.pieces[g] = pieces;
+            self.exits[g] = exit;
+            self.mark(g, 1);
+        }
     }
 
     /// Links a group again from the start, around everything else, and keeps
@@ -608,6 +710,157 @@ impl<'a, S: ShortestPath> Run<'a, S> {
         }
         self.mark(group, 1);
     }
+
+    /// The straight pieces of a group's links, and its joints.
+    fn lines(&self, group: usize) -> (Vec<Line>, Vec<P>) {
+        let lines = self.pieces[group].iter().flat_map(|o| &o.paths).flat_map(|t| t.shape.core.windows(2).map(|w| Line { sheet: t.sheet, a: w[0], b: w[1], half: t.shape.r })).collect();
+        (lines, self.pieces[group].iter().flat_map(|o| o.joints.iter().copied()).collect())
+    }
+
+    /// How good a pair's links are.
+    fn price_of(&self, pair: &Pair) -> Price {
+        let all = compare(&self.terminals, pair, pair.groups.map(|g| self.lines(g)), &self.l.task.limits);
+        let most = |f: &dyn Fn(&Match) -> f64| all.iter().map(f).fold(0.0, f64::max);
+        let (skew, loose) = (most(&|m| m.skew()), most(&|m| m.loose));
+        let long: f64 = pair.groups.iter().flat_map(|&g| &self.pieces[g]).map(|o| o.length() + self.opt.joint_cost * o.joints.len() as f64).sum();
+        Price { broken: (skew - pair.max_skew).max(0.0) + (loose - pair.max_loose).max(0.0), cost: long + self.opt.loose_cost * loose + skew, skew }
+    }
+
+    /// Links both groups again from the start, each first in turn, and keeps the best.
+    fn tidy_pair(&mut self, pair: &Pair) {
+        let keep = |r: &Self| pair.groups.map(|g| (r.pieces[g].iter().map(Routed::copy).collect::<Vec<_>>(), r.exits[g].copy()));
+        let put = |r: &mut Self, v: [(Vec<Routed>, Routed); 2]| {
+            for (g, (pieces, exit)) in pair.groups.into_iter().zip(v) {
+                r.mark(g, -1);
+                r.pieces[g] = pieces;
+                r.exits[g] = exit;
+                r.mark(g, 1);
+            }
+        };
+        let mut best = (self.price_of(pair), keep(self));
+        let brought = pair.groups.map(|g| (self.pieces[g].iter().filter(|o| o.brought).map(Routed::copy).collect::<Vec<_>>(), Routed::default()));
+        for turn in [[0, 1, 0], [1, 0, 1]] {
+            put(self, brought.each_ref().map(|(v, e)| (v.iter().map(Routed::copy).collect(), e.copy())));
+            for (n, k) in turn.into_iter().enumerate() {
+                let g = pair.groups[k];
+                if n == 2 {
+                    // Now that the second is there, the first can come closer to it.
+                    self.mark(g, -1);
+                    self.pieces[g] = brought[k].0.iter().map(Routed::copy).collect();
+                    self.mark(g, 1);
+                }
+                if self.route_group(g, f32::INFINITY).is_err() {
+                    break;
+                }
+                let all = pair.groups.iter().all(|&g| self.linked(g));
+                if n > 0 && all {
+                    let price = self.price_of(pair);
+                    if price < best.0 {
+                        best = (price, keep(self));
+                    }
+                }
+            }
+        }
+        put(self, best.1);
+    }
+
+    /// Whether the last attempt to link this group got everywhere.
+    fn linked(&self, group: usize) -> bool {
+        let lim = &self.l.task.limits;
+        let terms: Vec<&Placed> = self.terminals.iter().filter(|t| t.group == Some(group)).collect();
+        let n = terms.len();
+        let mut sets = DisjointSets::new(n + self.pieces[group].len());
+        for (k, o) in self.pieces[group].iter().enumerate() {
+            (0..n).filter(|&i| o.touches(terms[i], lim)).for_each(|i| sets.join(n + k, i));
+            (0..k).filter(|&j| o.meets(&self.pieces[group][j], lim)).for_each(|j| sets.join(n + k, n + j));
+        }
+        (1..n).all(|i| sets.joined(0, i)) && (!self.l.task.exits.contains(&group) || !self.exits[group].paths.is_empty())
+    }
+
+    /// Evens out a pair, and moves other groups out of the way if it has to.
+    fn match_lengths(&mut self, pair: &Pair, n: usize) {
+        self.even_out(pair, true);
+        let before = (self.price_of(pair), self.snapshot());
+        if before.0.broken == 0.0 {
+            return;
+        }
+        self.even_out(pair, false);
+        let mut cut: VecDeque<usize> = VecDeque::new();
+        for g in pair.groups {
+            for o in self.cut_by(g) {
+                if !cut.contains(&o) {
+                    cut.push_back(o);
+                }
+            }
+        }
+        if self.settle(cut, n, 100).is_err() || !(self.price_of(pair) < before.0) {
+            self.restore(before.1);
+        }
+    }
+
+    /// Adds bumps to the shorter path of a pair until the two are as long as
+    /// each other. With `strict`, bumps stay clear of all other groups;
+    /// without, only of the partner and of what can't be moved.
+    fn even_out(&mut self, pair: &Pair, strict: bool) {
+        // Enough for each stage in turn; most pairs need one or two.
+        for _ in 0..8 {
+            let all = compare(&self.terminals, pair, pair.groups.map(|g| self.lines(g)), &self.l.task.limits);
+            let Some(worst) = all.iter().max_by(|a, b| a.skew().total_cmp(&b.skew())) else { return };
+            if worst.skew() < self.opt.grid {
+                return;
+            }
+            let short = pair.groups[(worst.length[1] < worst.length[0]) as usize];
+            let before = self.price_of(pair);
+            let mut best: Option<((f64, f64), usize, usize, Shape)> = None;
+            for k in 0..self.pieces[short].len() {
+                if self.pieces[short][k].brought {
+                    continue;
+                }
+                for n in 0..self.pieces[short][k].paths.len() {
+                    let shape = self.pieces[short][k].paths[n].shape.clone();
+                    for i in 0..shape.core.len() - 1 {
+                        for n_try in 0..72 {
+                            let part = [1.0, 0.6, 0.35, 0.2][n_try / 18];
+                            let high = [8.0, 4.0, 2.0][n_try / 6 % 3];
+                            let place = [0.5, 0.0, 1.0][n_try / 2 % 3];
+                            let side = [1.0, -1.0][n_try % 2];
+                            let w = 2.0 * shape.r;
+                            let Some(v) = bumps(shape.core[i], shape.core[i + 1], worst.skew() * part, high * w, w + self.l.task.limits.gap, side, place) else { continue };
+                            let core = [&shape.core[..i], &v, &shape.core[i + 2..]].concat();
+                            let new = Shape::path(&core, w);
+                            if !self.free(short, k, n, &new, if strict { None } else { Some(pair) }) {
+                                continue;
+                            }
+                            let old = std::mem::replace(&mut self.pieces[short][k].paths[n].shape, new);
+                            let price = self.price_of(pair);
+                            let new = std::mem::replace(&mut self.pieces[short][k].paths[n].shape, old);
+                            if price.broken <= before.broken + 1e-9 && price.skew < worst.skew() - self.opt.grid / 2.0 && best.as_ref().map_or(true, |b| (price.skew, price.cost) < b.0) {
+                                best = Some(((price.skew, price.cost), k, n, new));
+                            }
+                        }
+                    }
+                }
+            }
+            let Some((_, k, n, new)) = best else { return };
+            self.mark(short, -1);
+            self.pieces[short][k].paths[n].shape = new;
+            self.mark(short, 1);
+        }
+    }
+
+    /// Whether one path of a group could have this shape instead, off the grid.
+    /// With a pair given, other groups don't matter unless they are in it.
+    fn free(&self, group: usize, piece: usize, path: usize, new: &Shape, only: Option<&Pair>) -> bool {
+        let lim = &self.l.task.limits;
+        let sheet = self.pieces[group][piece].paths[path].sheet;
+        let sp = &self.l.task.space;
+        let gap = |s: &Shape| if new.bbox().gap(&s.bbox()) > 5.0 * lim.gap.max(lim.edge_gap) { f64::MAX } else { new.gap(s) };
+        let one = Routed { paths: vec![PathOn { sheet, shape: new.clone() }], ..Default::default() };
+        std::iter::once(&sp.boundary).chain(&sp.holes).all(|r| gap(&ring(r)) >= lim.edge_gap)
+            && self.terminals.iter().filter(|t| t.on(sheet) && t.group != Some(group)).all(|t| gap(&t.shape) >= lim.gap)
+            && self.l.items.values().all(|i| !matches!(i, Item::Block { region, sheets, blocks } if blocks.paths && sheets.contains(&sheet) && new.gap(&Shape::polygon(region)) <= 0.0))
+            && (0..self.pieces.len()).filter(|&g| g != group && only.map_or(true, |q| q.groups.contains(&g))).all(|g| self.links(g).all(|o| !one.conflicts(o, lim)))
+    }
 }
 
 /// The routing grid seen as a graph: a node per grid point and sheet, plus a
@@ -629,6 +882,9 @@ struct Sheets<'a> {
     goals: &'a [bool],
     /// Where all goals are, if that is known to be a small part of the grid.
     goal_box: Option<Bbox>,
+    beside: &'a [bool],
+    /// Extra cost of a step that isn't beside the partner.
+    loose: f32,
     /// Keep out of everything other groups have taken.
     strict: bool,
     /// A new joint anywhere is a goal too, as it reaches the solid sheet.
@@ -664,6 +920,7 @@ impl Graph for Sheets<'_> {
             }
             let to = l * self.cells + b as usize * self.nx + a as usize;
             if self.allowed.path[to] && !(self.strict && self.taken[to] > 0) {
+                let len = if self.beside.is_empty() || self.beside[to] { len } else { len * (1.0 + self.loose) };
                 edge(to, if self.taken[to] > 0 { len + self.price + self.history[to] } else { len });
             }
         }

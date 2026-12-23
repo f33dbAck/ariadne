@@ -9,6 +9,7 @@ Most methods sit behind a trait, so each can be replaced on its own.
 | Minimisation | `maths::minimise::Minimiser` | Simulated annealing | Kirkpatrick, Gelatt, Vecchi 1983 |
 | Arranging bodies | `layout::arrange::Arranger` | Annealing on link length, overlaps and crossings | Crossings as a cost: Zhang et al., [Cypress](https://www.csl.cornell.edu/~zhiruz/pdfs/cypress-ispd2025.pdf), ISPD 2025 |
 | Routing many groups | `layout::route::Router` | Negotiated congestion | McMurchie, Ebeling, PathFinder, 1995 |
+| Matched pairs | `layout::pair` (not a trait) | Routed like the rest, then again with a price on path that isn't beside the partner; the shorter one gets bumps | Our own arrangement of the methods above |
 | Large layouts | `layout::nest::Nest` (not a trait) | Clusters solved from the inside out, each a body in the next | Our own arrangement of the methods above |
 | Placing labels | `maths::minimise::Minimiser` | Annealing over a list of possible places per label | Christensen, Marks, Shieber 1995 |
 | Smallest space | `layout::compact::Compactor` (not a trait yet) | Iterated local search over a pool of finished layouts | Lourenco, Martin, Stutzle 2003 |

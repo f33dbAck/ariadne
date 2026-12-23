@@ -47,6 +47,14 @@ Nets with a fill, such as ground, are linked at the end across the whole board.
 `docs/BLOCKS.md` compares the two. The second line ignores the blocks and lays everything out at once. `--margin` keeps
 more room between parts, which this board needs.
 
+## Matched pairs
+
+`pairs` names two nets that run side by side and are equally long, such as the
+two lines of a USB port. The tracks are first routed like any others and then
+pulled together; the shorter one gets bumps until the two match. In the general
+engine a pair is any two groups of paths: a test in `plumbing.rs` runs the flow
+and return pipes of a radiator side by side.
+
 ## Test
 
     cargo test
@@ -70,7 +78,10 @@ Known limits:
 - Every net has the same smallest gap. Nets can ask for a `width`, which their
   tracks get wherever there is room for it.
 - Fills are poured after routing, so the router also links filled nets by track.
-- Nothing knows about paired signals such as USB, matched lengths, or heat.
+- Pairs keep a spacing and equal lengths, but nothing aims at a set impedance,
+  and a pair's two vias are not kept together. Heat is not considered.
+- A pad can end up joined to a fill by a single thin bridge. The engine doesn't see
+  it; KiCad reports it as `starved_thermal`. It is rare: try another `--seed`.
 - Parts in a block can't also be fixed or held at a board edge.
 - Only rectangular outlines without cut-outs can be shrunk.
 - Labels are placed last and don't affect the board's size. Beside a part where
