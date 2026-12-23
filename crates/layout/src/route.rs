@@ -17,12 +17,21 @@ pub struct RouteOptions {
     pub tries_per_group: usize,
     /// Extra price of path that isn't beside its partner, per length.
     pub loose_cost: f64,
+    /// Price of turning by 45 degrees, as a length of path; sharper turns cost
+    /// more. Only finished links are made tidy this way, as it is slow.
+    pub corner_cost: f64,
 }
 impl Default for RouteOptions {
     fn default() -> Self {
-        RouteOptions { grid: 0.1, joint_cost: 2.0, tries_per_group: 8, loose_cost: 1.5 }
+        RouteOptions { grid: 0.1, joint_cost: 2.0, tries_per_group: 8, loose_cost: 1.5, corner_cost: 0.5 }
     }
 }
+
+/// What a turn costs, by how many times 45 degrees it is. Turning back is not allowed.
+const TURN: [f64; 4] = [0.0, 1.0, 2.0, 4.0];
+
+/// How often finished links are made tidy, as each may make room for others.
+const TIDY_ROUNDS: usize = 2;
 
 /// How often a pair that breaks its limits is pulled together again.
 const PAIR_ROUNDS: usize = 6;
@@ -53,6 +62,15 @@ impl Routed {
 
     fn length(&self) -> f64 {
         self.paths.iter().flat_map(|q| q.shape.core.windows(2)).map(|w| w[0].dist(w[1])).sum()
+    }
+
+    /// The turns in all paths, in units of one turn by 45 degrees.
+    fn turns(&self) -> f64 {
+        self.paths.iter().flat_map(|q| q.shape.core.windows(3)).map(|w| {
+            let angle = |a: P, b: P| (b.y - a.y).atan2(b.x - a.x);
+            let d = (angle(w[1], w[2]) - angle(w[0], w[1])).abs() / std::f64::consts::FRAC_PI_4;
+            TURN[(d.min(8.0 - d).round() as usize).min(3)]
+        }).sum()
     }
 
     fn touches(&self, t: &Placed, l: &Limits) -> bool {
@@ -393,7 +411,14 @@ impl<'a, S: ShortestPath> Run<'a, S> {
             loose: self.loose as f32,
             to_solid,
         };
-        let (mut path, _) = self.finder.find(&g, starts)?;
+        let mut path = if g.strict && self.opt.corner_cost > 0.0 {
+            let t = Turns { sheets: g, corner: (self.opt.corner_cost / self.opt.grid) as f32 };
+            let starts: Vec<usize> = starts.iter().map(|s| s * WAYS + ANY).collect();
+            let (path, _) = self.finder.find(&t, &starts)?;
+            path.into_iter().map(|n| n / WAYS).collect()
+        } else {
+            self.finder.find(&g, starts)?.0
+        };
         let new_joint = *path.last().unwrap() == cells * self.sheets.len();
         if new_joint {
             path.pop();
@@ -651,8 +676,10 @@ impl<'a, S: ShortestPath> Run<'a, S> {
                 }
             }
         }
-        for group in (0..self.pieces.len()).filter(|g| !self.l.task.pairs.iter().any(|q| q.groups.contains(g))) {
-            self.tidy(group);
+        for _ in 0..TIDY_ROUNDS {
+            for group in (0..self.pieces.len()).filter(|g| !self.l.task.pairs.iter().any(|q| q.groups.contains(g))) {
+                self.tidy(group);
+            }
         }
         Ok(done)
     }
@@ -692,7 +719,8 @@ impl<'a, S: ShortestPath> Run<'a, S> {
     /// Links a group again from the start, around everything else, and keeps
     /// that if it is better. What was mended bit by bit may have detours.
     fn tidy(&mut self, group: usize) {
-        let price = |o: &[Routed], joint: f64| o.iter().map(|q| q.length() + joint * q.joints.len() as f64).sum::<f64>();
+        let opt = self.opt;
+        let price = |o: &[Routed]| o.iter().map(|q| q.length() + opt.joint_cost * q.joints.len() as f64 + opt.corner_cost * q.turns()).sum::<f64>();
         if self.pieces[group].iter().all(|q| q.brought) {
             return;
         }
@@ -701,8 +729,7 @@ impl<'a, S: ShortestPath> Run<'a, S> {
         let kept = stay.len();
         let exit = std::mem::take(&mut self.exits[group]);
         self.pieces[group] = stay;
-        let cost = self.opt.joint_cost;
-        let better = self.link(group, f32::INFINITY).is_ok() && price(&self.pieces[group][kept.min(self.pieces[group].len())..], cost) < price(&old, cost) - 1e-6;
+        let better = self.link(group, f32::INFINITY).is_ok() && price(&self.pieces[group][kept.min(self.pieces[group].len())..]) < price(&old) - 1e-6;
         if !better {
             self.pieces[group].truncate(kept);
             self.pieces[group].extend(old);
@@ -722,7 +749,7 @@ impl<'a, S: ShortestPath> Run<'a, S> {
         let all = compare(&self.terminals, pair, pair.groups.map(|g| self.lines(g)), &self.l.task.limits);
         let most = |f: &dyn Fn(&Match) -> f64| all.iter().map(f).fold(0.0, f64::max);
         let (skew, loose) = (most(&|m| m.skew()), most(&|m| m.loose));
-        let long: f64 = pair.groups.iter().flat_map(|&g| &self.pieces[g]).map(|o| o.length() + self.opt.joint_cost * o.joints.len() as f64).sum();
+        let long: f64 = pair.groups.iter().flat_map(|&g| &self.pieces[g]).map(|o| o.length() + self.opt.joint_cost * o.joints.len() as f64 + self.opt.corner_cost * o.turns()).sum();
         Price { broken: (skew - pair.max_skew).max(0.0) + (loose - pair.max_loose).max(0.0), cost: long + self.opt.loose_cost * loose + skew, skew }
     }
 
@@ -889,6 +916,54 @@ struct Sheets<'a> {
     strict: bool,
     /// A new joint anywhere is a goal too, as it reaches the solid sheet.
     to_solid: bool,
+}
+
+/// The eight directions, and one for nodes that may be left in any.
+const WAYS: usize = 9;
+const ANY: usize = 8;
+
+/// The same grid, where a node also knows the direction it was reached in, so
+/// that turns can have a price.
+struct Turns<'a> {
+    sheets: Sheets<'a>,
+    /// Price of a turn by 45 degrees.
+    corner: f32,
+}
+
+impl Graph for Turns<'_> {
+    fn nodes(&self) -> usize {
+        self.sheets.nodes() * WAYS
+    }
+    fn is_goal(&self, n: usize) -> bool {
+        self.sheets.is_goal(n / WAYS)
+    }
+    fn estimate(&self, n: usize) -> f32 {
+        self.sheets.estimate(n / WAYS)
+    }
+    fn edges(&self, n: usize, mut edge: impl FnMut(usize, f32)) {
+        let (from, way) = (n / WAYS, n % WAYS);
+        let (cells, nx) = (self.sheets.cells, self.sheets.nx);
+        self.sheets.edges(from, |to, cost| {
+            if to / cells != from / cells || to == cells * self.sheets.nl {
+                return edge(to * WAYS + ANY, cost); // a joint
+            }
+            let (a, b) = (from % cells, to % cells);
+            let next = match ((b % nx) as i64 - (a % nx) as i64, (b / nx) as i64 - (a / nx) as i64) {
+                (1, 0) => 0,
+                (1, 1) => 1,
+                (0, 1) => 2,
+                (-1, 1) => 3,
+                (-1, 0) => 4,
+                (-1, -1) => 5,
+                (0, -1) => 6,
+                _ => 7,
+            };
+            let turn = if way == ANY { 0 } else { way.abs_diff(next).min(8 - way.abs_diff(next)) };
+            if turn < 4 {
+                edge(to * WAYS + next, cost + self.corner * TURN[turn] as f32);
+            }
+        });
+    }
 }
 
 impl Graph for Sheets<'_> {

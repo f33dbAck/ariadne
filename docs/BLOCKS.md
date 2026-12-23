@@ -35,3 +35,19 @@ The eight boards behind the table above this one all break the pair limits (2.5 
 and 15 mm), by up to 5.2 and 11.8 mm. Pairs cost no extra track, but finding a
 board takes longer, because a layout that can't bring its pairs together is thrown
 away. Four runs are too few to say that blocks are now the faster way.
+
+## With tidy tracks
+
+The same eight runs on 2026-12-23, once corners had a price and widths were evened
+out. All eight boards pass KiCad 7 without errors, and the pairs stay in their limits.
+
+| Average of 8 Uno boards | Before | After |
+| --- | --- | --- |
+| Corners, without the pairs | 1,203 | 289 |
+| Changes of width along a track | 431 | 56 |
+| Track | 1,729 mm | 1,699 mm |
+| Vias | 87 | 85 |
+
+On the shrunk two-layer filter (3 runs each) corners fell from 60 to 13. Its area
+averaged 158.1 instead of 161.4 mm2, vias rose from 2.7 to 4.3, and the search
+took 50 instead of 34 s.

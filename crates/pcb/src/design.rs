@@ -38,7 +38,7 @@ impl Default for Options {
             purpose: Purpose::Batch,
             harm_price: 0.0,
             arrange: ArrangeOptions { steps: 200_000, grid: 0.1, crossing_cost: 5.0 },
-            route: RouteOptions { grid: 0.1, joint_cost: 2.0, tries_per_group: 8, loose_cost: 1.5 },
+            route: RouteOptions { grid: 0.1, joint_cost: 2.0, tries_per_group: 8, loose_cost: 1.5, corner_cost: 0.5 },
             block_attempts: 160,
         }
     }
@@ -83,6 +83,9 @@ fn nest(b: &Board, opt: &Options) -> Result<Nest, String> {
         format!("no valid layout found for block {}", names.join(", in it "))
     })
 }
+
+/// Tracks change width only where the new width holds for this long, in mm.
+const WIDE_RUN: f64 = 5.0;
 
 /// What "cheap" means. The figures are equivalent areas in mm2; only their
 /// ratios matter. They are stand-ins, not a manufacturer's prices.
@@ -133,7 +136,7 @@ pub fn shrink(b: &mut Board, opt: &Options, progress: impl FnMut(&Progress)) -> 
     })?;
     b.circuit.outline.points = l.task.space.boundary.iter().map(|&q| q.into()).collect();
     b.layout = n.open(&l);
-    widen(&mut b.layout);
+    widen(&mut b.layout, WIDE_RUN);
     Ok(())
 }
 
@@ -175,7 +178,7 @@ pub fn design(b: &mut Board, opt: &Options) -> Result<u64, String> {
         match solver.solve(&n.layout, seeds, opt.threads) {
             Ok(s) => {
                 b.layout = n.open(&s.layout);
-                widen(&mut b.layout);
+                widen(&mut b.layout, WIDE_RUN);
                 return Ok(s.seed);
             }
             Err(failed) => {

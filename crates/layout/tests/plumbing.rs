@@ -38,7 +38,7 @@ fn solver<S: ShortestPath + 'static>() -> Solver {
     Solver {
         margin: 0.6,
         arranger: Box::new(Shuffle { options: ArrangeOptions { steps: 30_000, grid: 0.1, crossing_cost: 5.0 } }),
-        router: Box::new(Negotiated::<S>::new(RouteOptions { grid: 0.1, joint_cost: 2.0, tries_per_group: 30, loose_cost: 1.5 })),
+        router: Box::new(Negotiated::<S>::new(RouteOptions { grid: 0.1, joint_cost: 2.0, tries_per_group: 30, loose_cost: 1.5, corner_cost: 0.5 })),
     }
 }
 
@@ -125,13 +125,13 @@ fn links_in_the_way_are_made_again() {
     t.bodies[1].room = [-5.4, -0.4, -1.1, 0.4];
     let mut l = Layout::new(t);
     use layout::route::Router;
-    Negotiated::<AStar>::new(RouteOptions { grid: 0.1, joint_cost: 2.0, tries_per_group: 30, loose_cost: 1.5 }).route(&mut l).unwrap();
+    Negotiated::<AStar>::new(RouteOptions { grid: 0.1, joint_cost: 2.0, tries_per_group: 30, loose_cost: 1.5, corner_cost: 0.5 }).route(&mut l).unwrap();
     assert!(check(&l).is_empty(), "{:?}", check(&l));
     // Left alone, the same pipe is kept exactly as it came.
     let mut t = l.task.as_ref().clone();
     t.bodies.truncate(1);
     let mut l = Layout::new(t);
-    Negotiated::<AStar>::new(RouteOptions { grid: 0.1, joint_cost: 2.0, tries_per_group: 30, loose_cost: 1.5 }).route(&mut l).unwrap();
+    Negotiated::<AStar>::new(RouteOptions { grid: 0.1, joint_cost: 2.0, tries_per_group: 30, loose_cost: 1.5, corner_cost: 0.5 }).route(&mut l).unwrap();
     assert!(matches!(l.items.values().collect::<Vec<_>>()[..], [Item::Path { points, .. }] if points.len() == 5));
 }
 
@@ -143,7 +143,7 @@ fn paths_widen_only_where_there_is_room() {
     // Runs beside the pump at (3, 2) and then into the open.
     l.add(Item::Path { group: 0, sheet: 0, width: 0.3, points: vec![p(1., 1.3), p(9., 1.3)] });
     let before = check(&l).len();
-    layout::widen::widen(&mut l);
+    layout::widen::widen(&mut l, 1.0);
     assert_eq!(check(&l).len(), before);
     let widths: Vec<f64> = l.items.values().filter_map(|i| if let Item::Path { width, .. } = i { Some(*width) } else { None }).collect();
     assert!(widths.iter().any(|w| *w < 0.9) && widths.iter().any(|w| (*w - 1.0).abs() < 1e-9), "{widths:?}");
@@ -195,4 +195,21 @@ fn a_pair_that_strays_is_refused() {
     // Two metres off for most of the way.
     let v = with(vec![p(4., 3.), p(2., 3.), p(2., 12.), p(27., 12.), p(27., 3.), p(25., 3.)]);
     assert!(size(&v, Rule::Apart).unwrap() > 20.0, "{v:?}");
+}
+
+#[test]
+fn finished_paths_have_few_corners() {
+    let corners = |corner_cost| {
+        let mut s = solver::<AStar>();
+        s.router = Box::new(Negotiated::<AStar>::new(RouteOptions { grid: 0.1, joint_cost: 2.0, tries_per_group: 30, loose_cost: 1.5, corner_cost }));
+        let mut t = building();
+        t.bodies.truncate(3);
+        let l = s.finish(Layout::new(t)).unwrap_or_else(|e| panic!("{e:?}"));
+        let paths: Vec<&Vec<P>> = l.items.values().filter_map(|i| if let Item::Path { points, .. } = i { Some(points) } else { None }).collect();
+        let length: f64 = paths.iter().flat_map(|p| p.windows(2)).map(|w| w[0].dist(w[1])).sum();
+        (paths.iter().map(|p| p.len() - 2).sum::<usize>(), length)
+    };
+    let (many, short) = corners(0.0);
+    let (few, long) = corners(0.5);
+    assert!(few < many && long < short * 1.05, "{few} corners in {long}, {many} in {short}");
 }

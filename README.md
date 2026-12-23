@@ -47,6 +47,14 @@ Nets with a fill, such as ground, are linked at the end across the whole board.
 `docs/BLOCKS.md` compares the two. The second line ignores the blocks and lays everything out at once. `--margin` keeps
 more room between parts, which this board needs.
 
+## Tidy tracks
+
+Every board gets tidy tracks: once nothing conflicts, each net is routed again
+with a price on corners, and a track only changes width where the new width holds
+for at least 5 mm, or from end to end. The prices and the 5 mm are in
+`crates/pcb/src/design.rs`; the general engine takes them as options
+(`corner_cost` and the `run` of `widen`). `measures.corners` counts the bends.
+
 ## Matched pairs
 
 `pairs` names two nets that run side by side and are equally long, such as the

@@ -92,6 +92,8 @@ pub struct Measures {
     pub parts_placed: usize,
     pub track_length_mm: f64,
     pub vias: usize,
+    /// Bends in tracks. Many bends for the length mean untidy tracks.
+    pub corners: usize,
     pub labels_placed: usize,
     pub smallest_gap_mm: Option<f64>,
     pub net_length_mm: BTreeMap<String, f64>,
@@ -418,6 +420,7 @@ impl Board {
         for it in self.layout.items.values() {
             match it {
                 Item::Path { group, points, .. } => {
+                    m.corners += points.len().saturating_sub(2);
                     let l: f64 = points.windows(2).map(|w| w[0].dist(w[1])).sum();
                     m.track_length_mm += l;
                     *m.net_length_mm.entry(self.circuit.nets[*group].name.clone()).or_default() += l;
