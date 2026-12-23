@@ -1,7 +1,7 @@
 //! Routing: shortest paths on a fine grid over all sheets that aren't solid. A group may
 //! cut through another group's paths at a price; the group it cut is then
 //! mended, and disputed spots become dearer each time.
-use crate::fill::grid_dims;
+use crate::fill::{grid_dims, FillMap};
 use crate::model::{Item, Layout, Limits, Pair, Placed};
 use crate::pair::{bumps, compare, Line, Match};
 use maths::geom::{in_polygon, p, ring, Bbox, Shape, EPS, P};
@@ -23,7 +23,7 @@ pub struct RouteOptions {
 }
 impl Default for RouteOptions {
     fn default() -> Self {
-        RouteOptions { grid: 0.1, joint_cost: 2.0, tries_per_group: 8, loose_cost: 1.5, corner_cost: 0.5 }
+        RouteOptions { grid: 0.1, joint_cost: 2.0, tries_per_group: 14, loose_cost: 1.5, corner_cost: 0.5 }
     }
 }
 
@@ -32,6 +32,9 @@ const TURN: [f64; 4] = [0.0, 1.0, 2.0, 4.0];
 
 /// How often finished links are made tidy, as each may make room for others.
 const TIDY_ROUNDS: usize = 2;
+
+/// How often other links make way for what a fill can't link by itself.
+const POUR_ROUNDS: usize = 4;
 
 /// How often a pair that breaks its limits is pulled together again.
 const PAIR_ROUNDS: usize = 6;
@@ -131,6 +134,10 @@ fn pieces(l: &Layout) -> Vec<Vec<Routed>> {
 /// Where a group's paths may go, given everything that can't be moved.
 struct Allowed {
     path: Vec<bool>,
+    /// The same for the full width only, if the group's paths may have necks.
+    wide: Vec<bool>,
+    /// Where they may.
+    zone: Vec<bool>,
     joint: Vec<bool>,
 }
 
@@ -149,6 +156,13 @@ struct Price {
     cost: f64,
     /// Largest difference in length.
     skew: f64,
+}
+
+/// A piece of a group's fill: its spots on the grid, and which of the group's
+/// terminals (body, terminal) it touches.
+struct Area {
+    cells: Vec<usize>,
+    touches: Vec<(usize, usize)>,
 }
 
 struct Run<'a, S> {
@@ -172,6 +186,8 @@ struct Run<'a, S> {
     /// The widths in use, and which one each group has.
     widths: Vec<f64>,
     width_of: Vec<usize>,
+    /// The same for the width of its necks.
+    neck_of: Vec<usize>,
     /// Kept up to date with all links except those of the group being routed.
     taken: Taken,
     history: Vec<f32>,
@@ -179,11 +195,20 @@ struct Run<'a, S> {
     beside: Vec<bool>,
     /// What path that isn't beside costs extra at present.
     loose: f64,
+    /// Groups that a fill links in the end. Until then, each of their terminals
+    /// only needs a free way to a spot for a joint.
+    poured: Vec<bool>,
+    /// The fill of the group being linked, if it is there already.
+    areas: Vec<Area>,
+    /// Terminals, by place in the list, that a piece of fill holds by one bridge only,
+    /// each with the sheet, and the spots of that piece beyond the gap around it.
+    thin: Vec<(usize, usize, Vec<usize>)>,
     finder: S,
 }
 
 impl<'a, S: ShortestPath> Run<'a, S> {
-    fn new(l: &'a Layout, opt: RouteOptions) -> Self {
+    /// Starts with some links in place, to work on the groups that `routes` picks.
+    fn new(l: &'a Layout, opt: RouteOptions, pieces: Vec<Vec<Routed>>, routes: impl Fn(usize) -> bool) -> Self {
         let task = &l.task;
         let bb = Bbox::of(&task.space.boundary);
         let (nx, ny) = grid_dims(&bb, opt.grid);
@@ -191,15 +216,18 @@ impl<'a, S: ShortestPath> Run<'a, S> {
         let n = nx * ny * sheets.len();
         let width = task.groups.iter().map(|g| sheets.iter().map(|&s| g.min_width[s]).fold(g.width, f64::max)).collect();
         let width: Vec<f64> = width;
-        let mut widths = width.clone();
+        let necks: Vec<f64> = task.groups.iter().zip(&width).map(|(g, w)| g.neck.map_or(*w, |n| n.width.min(*w))).collect();
+        let mut widths = [&width[..], &necks[..]].concat();
         widths.sort_by(f64::total_cmp);
         widths.dedup();
-        let width_of = width.iter().map(|w| widths.iter().position(|q| q == w).unwrap()).collect();
+        let class = |v: &[f64]| v.iter().map(|w| widths.iter().position(|q| q == w).unwrap()).collect();
+        let (width_of, neck_of) = (class(&width), class(&necks));
         let taken = Taken { path: vec![vec![0; n]; widths.len()], joint: vec![0; nx * ny] };
         let mut r = Run {
             l, opt, x0: bb.x0, y0: bb.y0, nx, ny, sheets, terminals: l.placed(), width,
-            rim: vec![], allowed: vec![], pieces: pieces(l), exits: task.groups.iter().map(|_| Routed::default()).collect(),
-            widths, width_of, taken, history: vec![0.0; n], beside: vec![], loose: 0.0, finder: S::default(),
+            rim: vec![], allowed: vec![], pieces, exits: task.groups.iter().map(|_| Routed::default()).collect(),
+            widths, width_of, neck_of, taken, history: vec![0.0; n], beside: vec![], loose: 0.0,
+            poured: (0..task.groups.len()).map(|g| task.fills.iter().any(|f| f.0 == g) && !task.has_solid_sheet(g)).collect(), areas: vec![], thin: vec![], finder: S::default(),
         };
         let rings: Vec<Shape> = std::iter::once(&task.space.boundary).chain(&task.space.holes).map(|q| ring(q)).collect();
         r.rim = (0..nx * ny).map(|k| {
@@ -210,7 +238,7 @@ impl<'a, S: ShortestPath> Run<'a, S> {
         let mut ends = vec![0; task.groups.len()];
         r.terminals.iter().filter_map(|t| t.group).for_each(|g| ends[g] += 1);
         // A group with nothing to link never asks where it may go.
-        r.allowed = (0..task.groups.len()).map(|k| if ends[k] == 0 || ends[k] == 1 && !task.exits.contains(&k) && !task.later.contains(&k) { Allowed { path: vec![], joint: vec![] } } else { r.allowed_for(k) }).collect();
+        r.allowed = (0..task.groups.len()).map(|k| if !routes(k) || ends[k] == 0 || ends[k] == 1 && !task.exits.contains(&k) && !task.later.contains(&k) { Allowed { path: vec![], wide: vec![], zone: vec![], joint: vec![] } } else { r.allowed_for(k) }).collect();
         for g in 0..task.groups.len() {
             r.mark(g, 1);
         }
@@ -252,9 +280,32 @@ impl<'a, S: ShortestPath> Run<'a, S> {
     }
 
     fn allowed_for(&self, group: usize) -> Allowed {
+        let mut a = self.allowed_at(group, self.width[group]);
+        if let Some(neck) = self.l.task.groups[group].neck.filter(|_| self.neck_of[group] != self.width_of[group]) {
+            let narrow = self.allowed_at(group, self.widths[self.neck_of[group]]).path;
+            a.zone = vec![false; narrow.len()];
+            for t in self.terminals.iter().filter(|t| t.group == Some(group)) {
+                for (l, _) in self.sheets.iter().enumerate().filter(|(_, s)| t.on(**s)) {
+                    // What lies between two spots may be a little farther out.
+                    self.near(&t.shape, neck.reach - self.opt.grid, |k| a.zone[l * self.cells() + k] = true);
+                }
+            }
+            a.wide = a.path;
+            a.path = (0..narrow.len()).map(|k| if a.zone[k] { narrow[k] } else { a.wide[k] }).collect();
+        }
+        a
+    }
+
+    /// Whether others bar a group's path from a spot.
+    fn is_taken(&self, group: usize, k: usize) -> bool {
+        let neck = self.allowed[group].zone.get(k) == Some(&true);
+        self.taken.path[if neck { self.neck_of[group] } else { self.width_of[group] }][k] > 0
+    }
+
+    fn allowed_at(&self, group: usize, width: f64) -> Allowed {
         let r = &self.l.task.limits;
-        let (half, joint_r, cells) = (self.width[group] / 2.0, r.joint_radius, self.cells());
-        let mut a = Allowed { path: vec![true; cells * self.sheets.len()], joint: vec![true; cells] };
+        let (half, joint_r, cells) = (width / 2.0, r.joint_radius, self.cells());
+        let mut a = Allowed { wide: vec![], zone: vec![], path: vec![true; cells * self.sheets.len()], joint: vec![true; cells] };
         for (k, &d) in self.rim.iter().enumerate() {
             if d < self.slack(r.edge_gap + half) {
                 (0..self.sheets.len()).for_each(|l| a.path[l * cells + k] = false);
@@ -364,7 +415,9 @@ impl<'a, S: ShortestPath> Run<'a, S> {
         let mut v = vec![];
         for t in &o.paths {
             let l = self.sheets.iter().position(|&q| q == t.sheet).unwrap();
-            self.near(&t.shape, -self.opt.grid / 5.0, |k| v.push(l * self.cells() + k));
+            // Near the middle, as a path that starts at its rim would stick out.
+            let line = Shape { r: 0.0, ..t.shape.clone() };
+            self.near(&line, (t.shape.r - self.opt.grid / 5.0).min(0.6 * self.opt.grid), |k| v.push(l * self.cells() + k));
         }
         for &j in &o.joints {
             self.near(&Shape::disc(j, 0.0), self.opt.grid * 0.71, |k| v.extend((0..self.sheets.len()).map(|l| l * self.cells() + k)));
@@ -401,6 +454,8 @@ impl<'a, S: ShortestPath> Run<'a, S> {
             price,
             allowed: &self.allowed[group],
             taken: &self.taken.path[self.width_of[group]],
+            taken_neck: &self.taken.path[self.neck_of[group]],
+            zone: &self.allowed[group].zone,
             taken_joint: &self.taken.joint,
             history: &self.history,
             own_joints,
@@ -426,6 +481,32 @@ impl<'a, S: ShortestPath> Run<'a, S> {
         Some((path, new_joint))
     }
 
+    /// Which spots of a path on one sheet it can only pass as a neck. A neck
+    /// goes on to the end of the path if it starts out near there. Empty if
+    /// the group has no necks.
+    fn necks(&self, group: usize, path: &[usize]) -> Vec<bool> {
+        let a = &self.allowed[group];
+        if a.zone.is_empty() {
+            return vec![];
+        }
+        let tight = |k: &usize| !a.wide[*k] || self.taken.path[self.width_of[group]][*k] > 0;
+        let mut out = vec![false; path.len()];
+        let mut i = 0;
+        while i < path.len() {
+            let end = (i..path.len()).find(|&k| a.zone[path[k]] != a.zone[path[i]]).unwrap_or(path.len());
+            if a.zone[path[i]] {
+                let hits: Vec<usize> = (i..end).filter(|&k| tight(&path[k])).collect();
+                if let (Some(&first), Some(&last)) = (hits.first(), hits.last()) {
+                    let first = if i == 0 { 0 } else { first };
+                    let last = if end == path.len() { end - 1 } else { last };
+                    out[first..=last].fill(true);
+                }
+            }
+            i = end;
+        }
+        out
+    }
+
     /// Turns a path over the grid into links.
     fn drawn(&self, group: usize, path: &[usize], new_joint: bool) -> Routed {
         let mut out = Routed::default();
@@ -438,16 +519,25 @@ impl<'a, S: ShortestPath> Run<'a, S> {
                 j += 1;
             }
             if j > i {
-                let mut pts = vec![path[i]];
-                for k in i + 1..j {
-                    let d = |a: usize, b: usize| b as i64 - a as i64;
-                    if d(path[k - 1], path[k]) != d(path[k], path[k + 1]) {
-                        pts.push(path[k]);
+                let neck = self.necks(group, &path[i..=j]);
+                let mut from = i;
+                while from < j {
+                    // As far as the width stays the same.
+                    let slim = |k: usize| neck.get(k - i).is_some_and(|n| *n) || neck.get(k + 1 - i).is_some_and(|n| *n);
+                    let to = (from + 1..j).find(|&k| slim(k) != slim(from)).unwrap_or(j);
+                    let mut pts = vec![path[from]];
+                    for k in from + 1..to {
+                        let d = |a: usize, b: usize| b as i64 - a as i64;
+                        if d(path[k - 1], path[k]) != d(path[k], path[k + 1]) {
+                            pts.push(path[k]);
+                        }
                     }
+                    pts.push(path[to]);
+                    let pts: Vec<P> = pts.iter().map(|&k| self.at(k)).collect();
+                    let width = if slim(from) { self.widths[self.neck_of[group]] } else { self.width[group] };
+                    out.paths.push(PathOn { sheet: self.sheets[l], shape: Shape::path(&pts, width) });
+                    from = to;
                 }
-                pts.push(path[j]);
-                let pts: Vec<P> = pts.iter().map(|&k| self.at(k)).collect();
-                out.paths.push(PathOn { sheet: self.sheets[l], shape: Shape::path(&pts, self.width[group]) });
             }
             if j + 1 < path.len() {
                 out.joints.push(self.at(path[j]));
@@ -489,7 +579,7 @@ impl<'a, S: ShortestPath> Run<'a, S> {
     fn link(&mut self, group: usize, price: f32) -> Result<(), RouteError> {
         self.exits[group] = Routed::default();
         self.see_partner(group);
-        let later = self.l.task.later.contains(&group);
+        let later = self.l.task.later.contains(&group) || self.poured[group];
         let has_solid = self.l.task.has_solid_sheet(group) || later;
         let terms: Vec<Placed> = self.terminals.iter().filter(|t| t.group == Some(group)).cloned().collect();
         let leaves = self.l.task.exits.contains(&group) && !has_solid;
@@ -502,7 +592,12 @@ impl<'a, S: ShortestPath> Run<'a, S> {
         let lim = &self.l.task.limits;
         let mut pieces = std::mem::take(&mut self.pieces[group]);
         let nt = terms.len();
-        let mut sets = DisjointSets::new(nt + pieces.len());
+        let areas = if self.poured[group] || !self.l.task.fills.iter().any(|f| f.0 == group) { &[][..] } else { &self.areas[..] };
+        let na = nt + pieces.len();
+        let mut sets = DisjointSets::new(na + areas.len());
+        for (k, a) in areas.iter().enumerate() {
+            (0..nt).filter(|&i| a.touches.contains(&(terms[i].body, terms[i].terminal))).for_each(|i| sets.join(na + k, i));
+        }
         for (k, o) in pieces.iter().enumerate() {
             (0..nt).filter(|&i| o.touches(&terms[i], lim)).for_each(|i| sets.join(nt + k, i));
             (0..k).filter(|&j| o.meets(&pieces[j], lim)).for_each(|j| sets.join(nt + k, nt + j));
@@ -510,7 +605,7 @@ impl<'a, S: ShortestPath> Run<'a, S> {
         let mut first = vec![];
         let mut ends: Vec<Vec<usize>> = vec![];
         let mut through: Vec<bool> = vec![];
-        let mut end_of = vec![usize::MAX; nt + pieces.len()];
+        let mut end_of = vec![usize::MAX; na + areas.len()];
         for i in 0..nt {
             let r = sets.root(i);
             if end_of[r] == usize::MAX {
@@ -521,7 +616,12 @@ impl<'a, S: ShortestPath> Run<'a, S> {
             }
             let c = self.cells_of(&terms[i], group);
             ends[end_of[r]].extend(c);
-            through[end_of[r]] |= terms[i].hole_radius > 0.0;
+            through[end_of[r]] |= terms[i].sheet.is_none();
+        }
+        for (k, a) in areas.iter().enumerate() {
+            if let Some(end) = ends.get_mut(end_of[sets.root(na + k)]) {
+                end.extend(a.cells.iter().filter(|&&c| self.allowed[group].path[c]));
+            }
         }
         let owner: Vec<usize> = (0..pieces.len()).map(|k| end_of[sets.root(nt + k)]).collect();
         let mut n = 0;
@@ -558,7 +658,7 @@ impl<'a, S: ShortestPath> Run<'a, S> {
         }
         let limit = self.l.task.limits.edge_gap + self.width[group] / 2.0 + 2.0 * self.opt.grid;
         let at_rim: Vec<bool> = if leaves || later { (0..cells * nl).map(|k| self.rim[k % cells] < limit).collect() } else { vec![] };
-        if later {
+        if self.l.task.later.contains(&group) {
             in_tree.iter_mut().zip(&at_rim).for_each(|(t, r)| *t |= r);
         }
         while !left.is_empty() {
@@ -584,7 +684,7 @@ impl<'a, S: ShortestPath> Run<'a, S> {
                 left.retain(|&i| i != done);
             }
             for &k in &path {
-                if price.is_finite() && self.taken.path[self.width_of[group]][k] > 0 {
+                if price.is_finite() && self.is_taken(group, k) {
                     self.history[k] += price * 0.5;
                 }
             }
@@ -617,11 +717,94 @@ impl<'a, S: ShortestPath> Run<'a, S> {
         if leaves {
             let (path, _) = self.search(group, &tree, &at_rim, None, false, &own_joints, price).ok_or(stuck(0))?;
             for &k in &path {
-                if price.is_finite() && self.taken.path[self.width_of[group]][k] > 0 {
+                if price.is_finite() && self.is_taken(group, k) {
                     self.history[k] += price * 0.5;
                 }
             }
             self.exits[group] = self.drawn(group, &path, false);
+        }
+        Ok(())
+    }
+
+    /// Works out the fill of a group around all links in the layout, so that
+    /// the group's own links only have to join what the fill leaves apart.
+    fn see_fill(&mut self, group: usize) {
+        let (l, cells) = (self.l, self.cells());
+        self.poured[group] = false;
+        self.areas = vec![];
+        self.thin = vec![];
+        for &(_, sheet) in l.task.fills.iter().filter(|f| f.0 == group) {
+            let Some(n) = self.sheets.iter().position(|&s| s == sheet) else { continue };
+            let m = FillMap::cautious(l, group, sheet, None, self.opt.grid / 2.0);
+            let mut place: HashMap<u32, usize> = HashMap::new();
+            let mut new: Vec<Area> = vec![];
+            let mut area = |k: u32, new: &mut Vec<Area>| *place.entry(k).or_insert_with(|| {
+                new.push(Area { cells: vec![], touches: vec![] });
+                new.len() - 1
+            });
+            for t in self.terminals.iter().filter(|t| t.group == Some(group) && t.on(sheet)) {
+                for k in m.joined_to(&t.shape, t.at, t.hole_radius) {
+                    let a = area(k, &mut new);
+                    new[a].touches.push((t.body, t.terminal));
+                }
+            }
+            for c in 0..cells {
+                let k = m.piece_at(self.at(c));
+                if k > 0 {
+                    let a = area(k, &mut new);
+                    new[a].cells.push(n * cells + c);
+                }
+            }
+            for (i, t) in self.terminals.iter().enumerate().filter(|(_, t)| t.group == Some(group) && t.hole_radius > 0.0 && t.on(sheet)) {
+                let gap = m.gap();
+                for piece in m.weak(&t.shape, t.at) {
+                    let mut beyond = vec![];
+                    self.near(&t.shape, gap + 10.0 * self.opt.grid, |k| {
+                        if m.piece_at(self.at(k)) == piece && t.shape.dist_pt(self.at(k)) > gap + self.width[group] / 2.0 {
+                            beyond.push(n * cells + k);
+                        }
+                    });
+                    self.thin.push((i, n, beyond));
+                }
+            }
+            self.areas.extend(new);
+        }
+    }
+
+    /// Gives terminals that a fill holds by a single bridge a path of their own
+    /// into it. Returns whether one fits for each of them.
+    fn strengthen(&mut self, group: usize, price: f32) -> bool {
+        self.mark(group, -1);
+        let mut all = true;
+        for (i, sheet, beyond) in std::mem::take(&mut self.thin) {
+            let on_sheet = |k: &usize| k / self.cells() == sheet;
+            let starts: Vec<usize> = self.cells_of(&self.terminals[i], group).into_iter().filter(on_sheet).collect();
+            let mut goals = vec![false; self.cells() * self.sheets.len()];
+            beyond.iter().for_each(|&k| goals[k] = true);
+            // It has to stay on this sheet, so no joints.
+            let no_joints = vec![true; self.cells()];
+            match self.search(group, &starts, &goals, None, false, &no_joints, price) {
+                Some((path, _)) => {
+                    let made = self.drawn(group, &path, false);
+                    self.pieces[group].push(made);
+                }
+                None => all = false,
+            }
+        }
+        self.mark(group, 1);
+        all
+    }
+
+    /// Links what a fill leaves apart, and moves others out of the way.
+    fn make_way(&mut self, group: usize) -> Result<(), RouteError> {
+        let n = self.pieces.len();
+        self.see_fill(group);
+        self.route_group(group, 5.0)?;
+        self.strengthen(group, 5.0);
+        let cut = self.cut_by(group);
+        self.settle(cut.into(), n, 100)?;
+        if self.l.task.pairs.iter().any(|q| self.price_of(q).broken > 0.0) {
+            self.pull_pairs(n);
         }
         Ok(())
     }
@@ -646,6 +829,22 @@ impl<'a, S: ShortestPath> Run<'a, S> {
         }
         // What isn't settled by then goes round in circles, as a rule.
         let mut done = self.settle(queue, n, 100 + n * self.opt.tries_per_group)?;
+        done += self.pull_pairs(n);
+        for _ in 0..TIDY_ROUNDS {
+            // Those that must be short have the first choice.
+            let mut order: Vec<usize> = (0..self.pieces.len()).filter(|g| !self.l.task.pairs.iter().any(|q| q.groups.contains(g))).collect();
+            order.sort_by_key(|&g| self.l.task.groups[g].max_length.is_infinite());
+            for group in order {
+                self.tidy(group);
+            }
+        }
+        Ok(done)
+    }
+
+    /// Brings the two groups of each pair together. Returns how many times a
+    /// group was routed.
+    fn pull_pairs(&mut self, n: usize) -> usize {
+        let mut done = 0;
         // Pairs come together only now: beside each other from the start, they
         // would make a tight spot much harder to settle.
         for pair in &self.l.task.pairs {
@@ -676,12 +875,7 @@ impl<'a, S: ShortestPath> Run<'a, S> {
                 }
             }
         }
-        for _ in 0..TIDY_ROUNDS {
-            for group in (0..self.pieces.len()).filter(|g| !self.l.task.pairs.iter().any(|q| q.groups.contains(g))) {
-                self.tidy(group);
-            }
-        }
-        Ok(done)
+        done
     }
 
     /// Routes the groups in the queue, and whatever they cut, until no conflict is left.
@@ -692,7 +886,7 @@ impl<'a, S: ShortestPath> Run<'a, S> {
                 return Err(RouteError::StillConflicting { tries: done });
             }
             done += 1;
-            let price = 20.0 * (1.0 + done as f32 / n as f32);
+            let price = 5.0 * (1.0 + done as f32 / n as f32);
             self.route_group(group, price)?;
             for o in self.cut_by(group) {
                 if !queue.contains(&o) {
@@ -903,6 +1097,9 @@ struct Sheets<'a> {
     price: f32,
     allowed: &'a Allowed,
     taken: &'a [u16],
+    /// Counts in `zone`, where the path may be narrower.
+    taken_neck: &'a [u16],
+    zone: &'a [bool],
     taken_joint: &'a [u16],
     history: &'a [f32],
     own_joints: &'a [bool],
@@ -966,6 +1163,12 @@ impl Graph for Turns<'_> {
     }
 }
 
+impl Sheets<'_> {
+    fn is_taken(&self, k: usize) -> bool {
+        (if !self.zone.is_empty() && self.zone[k] { self.taken_neck } else { self.taken })[k] > 0
+    }
+}
+
 impl Graph for Sheets<'_> {
     fn nodes(&self) -> usize {
         self.cells * self.nl + 1
@@ -994,17 +1197,19 @@ impl Graph for Sheets<'_> {
                 continue;
             }
             let to = l * self.cells + b as usize * self.nx + a as usize;
-            if self.allowed.path[to] && !(self.strict && self.taken[to] > 0) {
+            let taken = self.is_taken(to);
+            if self.allowed.path[to] && !(self.strict && taken) {
                 let len = if self.beside.is_empty() || self.beside[to] { len } else { len * (1.0 + self.loose) };
-                edge(to, if self.taken[to] > 0 { len + self.price + self.history[to] } else { len });
+                edge(to, if taken { len + self.price + self.history[to] } else { len });
             }
         }
         if self.allowed.joint[c] && !self.own_joints[c] && !(self.strict && self.taken_joint[c] > 0) {
             let cost = self.joint_cost + if self.taken_joint[c] > 0 { self.price + self.history[n] } else { 0.0 };
             for m in (0..self.nl).filter(|&m| m != l) {
                 let to = m * self.cells + c;
-                if self.allowed.path[to] && !(self.strict && self.taken[to] > 0) {
-                    edge(to, cost + if self.taken[to] > 0 { self.price } else { 0.0 });
+                let taken = self.is_taken(to);
+                if self.allowed.path[to] && !(self.strict && taken) {
+                    edge(to, cost + if taken { self.price } else { 0.0 });
                 }
             }
             if self.to_solid {
@@ -1025,7 +1230,10 @@ pub enum RouteError {
 /// links bodies bring along stay unless they are in the way. Returns how many
 /// times a group was routed.
 pub trait Router: Send + Sync {
+    /// Groups with a fill are left out; `pour` sees to them.
     fn route(&self, l: &mut Layout) -> Result<usize, RouteError>;
+    /// Adds the fills, and paths and joints for what they don't link by themselves.
+    fn pour(&self, l: &mut Layout) -> Result<(), RouteError>;
 }
 
 /// Negotiated congestion: McMurchie and Ebeling 1995, "PathFinder: A
@@ -1044,17 +1252,62 @@ impl<S: ShortestPath> Negotiated<S> {
 impl<S: ShortestPath> Router for Negotiated<S> {
     fn route(&self, l: &mut Layout) -> Result<usize, RouteError> {
         l.items.retain(|_, i| !matches!(i, Item::Path { .. } | Item::Joint { .. }));
-        let mut r = Run::<S>::new(l, self.options);
+        let mut r = Run::<S>::new(l, self.options, pieces(l), |_| true);
         let tries = r.run()?;
         let pieces = std::mem::take(&mut r.pieces);
-        for (group, q) in pieces.into_iter().enumerate().flat_map(|(g, k)| k.into_iter().map(move |q| (g, q))) {
-            for t in q.paths {
-                l.add(Item::Path { group, sheet: t.sheet, width: t.shape.r * 2.0, points: t.shape.core });
-            }
-            for at in q.joints {
-                l.add(Item::Joint { group, at });
+        pieces.into_iter().enumerate().for_each(|(g, v)| draw(l, g, v));
+        Ok(tries)
+    }
+
+    fn pour(&self, l: &mut Layout) -> Result<(), RouteError> {
+        let mut groups: Vec<usize> = l.task.fills.iter().map(|f| f.0).filter(|&g| !l.task.has_solid_sheet(g)).collect();
+        groups.sort_unstable();
+        groups.dedup();
+        for g in groups {
+            for round in 1.. {
+                let mut there: Vec<Vec<Routed>> = l.task.groups.iter().map(|_| vec![]).collect();
+                for it in l.items.values() {
+                    match it {
+                        Item::Path { group, sheet, width, points } => there[*group].push(Routed { paths: vec![PathOn { sheet: *sheet, shape: Shape::path(points, *width) }], ..Default::default() }),
+                        Item::Joint { group, at } => there[*group].push(Routed { joints: vec![*at], ..Default::default() }),
+                        _ => {}
+                    }
+                }
+                let again = there.iter().map(|v| v.iter().map(Routed::copy).collect()).collect();
+                let mut r = Run::<S>::new(l, self.options, there, |k| k == g);
+                r.see_fill(g);
+                let done = r.route_group(g, f32::INFINITY);
+                let good = done.is_ok() && r.strengthen(g, f32::INFINITY);
+                let mut pieces = r.pieces;
+                let last = round > POUR_ROUNDS;
+                if !good && !last {
+                    // The fill changes with what is moved, so it is seen to again after this.
+                    let mut r = Run::<S>::new(l, self.options, again, |_| true);
+                    r.make_way(g)?;
+                    pieces = r.pieces;
+                }
+                l.items.retain(|_, i| !matches!(i, Item::Path { .. } | Item::Joint { .. }));
+                pieces.into_iter().enumerate().for_each(|(k, v)| draw(l, k, v));
+                if good || last {
+                    done?;
+                    break;
+                }
             }
         }
-        Ok(tries)
+        for (group, sheet) in l.task.fills.clone() {
+            l.add(Item::Fill { group, sheet, region: None });
+        }
+        Ok(())
+    }
+}
+
+fn draw(l: &mut Layout, group: usize, links: Vec<Routed>) {
+    for q in links {
+        for t in q.paths {
+            l.add(Item::Path { group, sheet: t.sheet, width: t.shape.r * 2.0, points: t.shape.core });
+        }
+        for at in q.joints {
+            l.add(Item::Joint { group, at });
+        }
     }
 }

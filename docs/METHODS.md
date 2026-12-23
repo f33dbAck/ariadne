@@ -7,9 +7,10 @@ Most methods sit behind a trait, so each can be replaced on its own.
 | Cheapest path in a graph | `maths::graph::ShortestPath` | A* with buckets for a queue | Hart, Nilsson, Raphael 1968; Dial 1969 |
 | Checks on the above | same | A* with a sorted queue; Dijkstra | Dijkstra 1959 |
 | Minimisation | `maths::minimise::Minimiser` | Simulated annealing | Kirkpatrick, Gelatt, Vecchi 1983 |
-| Arranging bodies | `layout::arrange::Arranger` | Annealing on link length, overlaps and crossings | Crossings as a cost: Zhang et al., [Cypress](https://www.csl.cornell.edu/~zhiruz/pdfs/cypress-ispd2025.pdf), ISPD 2025 |
+| Arranging bodies | `layout::arrange::Arranger` | Best of four runs of annealing on link length, overlaps, crossings and room for paths to get out | Crossings as a cost: Zhang et al., [Cypress](https://www.csl.cornell.edu/~zhiruz/pdfs/cypress-ispd2025.pdf), ISPD 2025 |
 | Routing many groups | `layout::route::Router` | Negotiated congestion | McMurchie, Ebeling, PathFinder, 1995 |
 | Tidy paths | `maths::graph::ShortestPath` | Each finished group is routed again on a grid whose nodes know their direction, so that corners have a price | Turn costs by expanding nodes: Caldwell 1961 |
+| Filled groups | `layout::route::Router::pour` | The fill is worked out first; strict routing then joins what it leaves apart, and other groups make way if that fails | Our own arrangement of the methods above |
 | Even widths | `layout::widen` (not a trait) | A path widens only where the wider level holds for a set length | Our own |
 | Matched pairs | `layout::pair` (not a trait) | Routed like the rest, then again with a price on path that isn't beside the partner; the shorter one gets bumps | Our own arrangement of the methods above |
 | Large layouts | `layout::nest::Nest` (not a trait) | Clusters solved from the inside out, each a body in the next | Our own arrangement of the methods above |

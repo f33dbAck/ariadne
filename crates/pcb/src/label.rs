@@ -33,7 +33,7 @@ impl Board {
             ..Default::default()
         };
         let mut extent: Vec<Vec<P>> = vec![vec![]; c.parts.len()];
-        for t in l.placed() {
+        for t in l.placed().into_iter().filter(|t| t.terminal < c.footprints[&c.parts[t.body].footprint].pads.len()) {
             for (f, sheet) in [(0, 0), (1, last)] {
                 if t.on(sheet) {
                     s.obstacles[f].push(t.shape.clone());

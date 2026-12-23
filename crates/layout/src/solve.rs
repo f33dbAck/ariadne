@@ -2,8 +2,9 @@
 //! The first layout that passes every check wins.
 use crate::arrange::{Aim, Arranger};
 use crate::check::{check, Issue};
-use crate::model::{Item, Layout};
+use crate::model::Layout;
 use crate::route::{RouteError, Router};
+use crate::widen::widen;
 
 /// The methods to use. Any of them can be replaced on its own.
 pub struct Solver {
@@ -11,6 +12,8 @@ pub struct Solver {
     pub margin: f64,
     pub arranger: Box<dyn Arranger>,
     pub router: Box<dyn Router>,
+    /// Widens finished paths where that holds for at least this long.
+    pub wide_run: Option<f64>,
 }
 
 #[derive(Clone, Debug)]
@@ -36,9 +39,11 @@ impl Solver {
     /// Routes, fills and checks a layout whose bodies are in place.
     pub fn finish(&self, mut l: Layout) -> Result<Layout, Failure> {
         self.router.route(&mut l).map_err(Failure::Route)?;
-        for (group, sheet) in l.task.fills.clone() {
-            l.add(Item::Fill { group, sheet, region: None });
+        // Before the fills, as they depend on what is around them.
+        if let Some(run) = self.wide_run {
+            widen(&mut l, run);
         }
+        self.router.pour(&mut l).map_err(Failure::Route)?;
         match check(&l).into_iter().next() {
             None => Ok(l),
             Some(i) => Err(Failure::Rejected(i)),

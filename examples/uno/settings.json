@@ -8,7 +8,14 @@
  "current": {"PWRIN": 1.0, "VIN": 1.0, "+5V": 0.5, "GND": 0.5, "XUSB": 0.5, "USBVCC": 0.5, "UGND": 0.5, "+3V3": 0.15},
  "rules": {"track_width": 0.2, "routed_width": 0.2, "clearance": 0.2, "via_track_clearance": 0.254, "via_drill": 0.6, "via_diameter": 1.1, "edge_clearance": 0.6, "hole_to_hole": 0.3, "fill_clearance": 0.254, "fill_min_width": 0.254},
  "fills": [{"net": "GND", "layer": "F.Cu"}, {"net": "GND", "layer": "B.Cu"}],
- "near": [["C6.2", "ZU4.7"], ["C7.1", "U3.4"], ["C2.2", "U5.8"], ["C10.2", "ZU4.20"], ["C4.2", "ZU4.21"], ["C8.1", "U3.27"], ["C1.2", "U2.1"], ["Z1.1", "Z2.1"]],
+ "near": [["Z1.1", "Z2.1"]],
+ "max_distance": [
+  {"pins": ["C6.2", "ZU4.7"], "mm": 5}, {"pins": ["C10.2", "ZU4.20"], "mm": 5}, {"pins": ["C4.2", "ZU4.21"], "mm": 5},
+  {"pins": ["C7.1", "U3.4"], "mm": 5}, {"pins": ["C8.1", "U3.27"], "mm": 5},
+  {"pins": ["C2.2", "U5.8"], "mm": 5}, {"pins": ["C1.2", "U2.1"], "mm": 5}],
+ "max_length": {"XTAL1": 10, "XTAL2": 10, "XT1": 14, "XT2": 14},
+ "min_width": {"PWRIN": 0.6, "VIN": 0.6, "+5V": 0.4, "XUSB": 0.4, "USBVCC": 0.4, "+3V3": 0.3},
+ "heat": [{"pin": "U1.4", "area": [-5, -10.5, 5, 1.5], "all_layers": true}],
  "pairs": [
   {"nets": ["D-", "D+"], "gap": 0.3, "max_skew": 2.5, "max_loose": 15},
   {"nets": ["RD-", "RD+"], "gap": 0.3, "max_skew": 2.5, "max_loose": 5}],

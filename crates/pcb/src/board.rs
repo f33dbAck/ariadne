@@ -135,6 +135,9 @@ pub struct Board {
     history: Vec<(Circuit, Layout, BTreeMap<String, PoseArgs>)>,
 }
 
+/// Between the vias of an area for heat, in mm.
+const HEAT_VIA_STEP: f64 = 2.5;
+
 fn pts(v: &[[f64; 2]]) -> Vec<P> {
     v.iter().map(|&q| q.into()).collect()
 }
@@ -177,8 +180,17 @@ pub fn to_task(c: &Circuit) -> general::Task {
         },
         bodies: c.parts.iter().map(|q| {
             let f = &c.footprints[&q.footprint];
+            let heat = |h: &&Heat| h.pin.rsplit_once('.').is_some_and(|n| n.0 == q.r#ref);
+            // Areas for heat come after the pads.
+            let areas = c.heat.iter().filter(heat).map(|h| general::Terminal {
+                at: { let (b, t) = pin(&h.pin); let d = &c.footprints[&c.parts[b].footprint].pads[t]; P { x: d.x, y: d.y } },
+                shape: h.shape(),
+                hole_radius: 0.0,
+                through: h.all_layers,
+                group: net_of.get(&h.pin).copied(),
+            });
             general::Body {
-                room: f.courtyard,
+                room: c.heat.iter().filter(heat).fold(f.courtyard, |r, h| [r[0].min(h.area[0]), r[1].min(h.area[1]), r[2].max(h.area[2]), r[3].max(h.area[3])]),
                 fixed: q.fixed.as_ref().map(to_general),
                 against: q.edge.map(|e| match e {
                     Edge::Left => general::Side::Left,
@@ -191,21 +203,26 @@ pub fn to_task(c: &Circuit) -> general::Task {
                     at: P { x: d.x, y: d.y },
                     shape: d.local_shape(),
                     hole_radius: d.drill / 2.0,
+                    through: false,
                     group: net_of.get(&format!("{}.{}", q.r#ref, d.num)).copied(),
-                }).collect(),
+                }).chain(areas).collect(),
             }
         }).collect(),
         groups: c.nets.iter().map(|n| {
             // Nets with a plane or a fill are easy to reach from anywhere.
             let easy = c.layers.iter().any(|l| l.net.as_ref() == Some(&n.name)) || c.fills.iter().any(|f| f.net == n.name);
+            let by_current: Vec<f64> = (0..c.layers.len()).map(|l| r.width_for(n.current, c.is_outer(l))).collect();
             general::Group {
-                min_width: (0..c.layers.len()).map(|l| r.width_for(n.current, c.is_outer(l))).collect(),
+                neck: (n.min_width > 0.0).then(|| general::Neck { width: by_current.iter().copied().fold(r.routed_width, f64::max), reach: r.neck_length }),
+                min_width: by_current.iter().map(|w| w.max(n.min_width)).collect(),
                 width: r.routed_width,
-                best_width: n.width,
+                best_width: n.width.max(n.min_width),
                 weight: if easy { 0.2 } else { 1.0 },
+                max_length: n.max_length.unwrap_or(f64::INFINITY),
             }
         }).collect(),
         attract: c.near.iter().map(|[a, b]| [pin(a), pin(b)]).collect(),
+        ties: c.max_distance.iter().map(|q| general::Tie { ends: [pin(&q.pins[0]), pin(&q.pins[1])], most: q.mm }).collect(),
         fills: c.fills.iter().map(|f| (c.net_index(&f.net).unwrap(), c.layer_index(&f.layer).unwrap())).collect(),
         exits: vec![],
         later: vec![],
@@ -363,15 +380,85 @@ impl Board {
         Ok(Some(self.layout.add(item).to_string()))
     }
 
+    /// What a terminal of the layout is called.
+    pub(crate) fn pad_name(&self, body: usize, terminal: usize) -> String {
+        let part = &self.circuit.parts[body];
+        match self.circuit.footprints[&part.footprint].pads.get(terminal) {
+            Some(d) => format!("pad {}.{}", part.r#ref, d.num),
+            None => format!("the heat area of {}", part.r#ref),
+        }
+    }
+
+    /// Where each area for heat lies, if its part is placed: its number in the
+    /// circuit's list, corners and layers.
+    fn heat_areas(&self) -> Vec<(usize, Vec<P>, Vec<usize>)> {
+        let c = &self.circuit;
+        c.heat.iter().enumerate().filter_map(|(k, h)| {
+            let pose = self.layout.poses[self.part(h.pin.rsplit_once('.')?.0)?]?;
+            let sheets = (0..c.layers.len()).filter(|&s| if h.all_layers { c.layers[s].kind == LayerKind::Signal } else { s == self.layout.task.face(pose.flipped) }).collect();
+            Some((k, h.shape().core.iter().map(|&q| pose.apply(q)).collect(), sheets))
+        }).collect()
+    }
+
+    /// Draws the copper and vias of all areas for heat.
+    pub fn add_heat_copper(&mut self) {
+        let nets = self.circuit.pad_nets();
+        let r = self.circuit.rules.clone();
+        for (k, corners, sheets) in self.heat_areas() {
+            let h = self.circuit.heat[k].clone();
+            let group = nets[&h.pin];
+            if h.all_layers && sheets.len() > 1 {
+                let part = self.part(h.pin.rsplit_once('.').unwrap().0).unwrap();
+                let pose = self.layout.poses[part].unwrap();
+                // Clear of the pads, as solder would run down the holes.
+                let pads: Vec<_> = self.circuit.footprints[&self.circuit.parts[part].footprint].pads.iter().map(|d| d.local_shape()).collect();
+                let rim = r.via_diameter / 2.0 + r.clearance;
+                let spots = |lo: f64, hi: f64| {
+                    let (lo, room) = (lo + rim, hi - lo - 2.0 * rim);
+                    let n = (room / HEAT_VIA_STEP).floor().max(0.0);
+                    (0..if room < 0.0 { 0 } else { n as usize + 1 }).map(move |i| lo + if n > 0.0 { room * i as f64 / n } else { room / 2.0 }).collect::<Vec<_>>()
+                };
+                for x in spots(h.area[0], h.area[2]) {
+                    for y in spots(h.area[1], h.area[3]) {
+                        if pads.iter().all(|s| s.dist_pt(P { x, y }) >= rim) {
+                            self.layout.add(Item::Joint { group, at: pose.apply(P { x, y }) });
+                        }
+                    }
+                }
+            }
+            for sheet in sheets {
+                self.layout.add(Item::Fill { group, sheet, region: Some(corners.clone()) });
+            }
+        }
+    }
+
+    /// Areas for heat whose copper or vias haven't been drawn.
+    fn check_heat(&self) -> Vec<Violation> {
+        let nets = self.circuit.pad_nets();
+        let holds = |outer: &[P], q: &P| {
+            let b = maths::geom::Bbox::of(outer);
+            q.x > b.x0 - 1e-3 && q.x < b.x1 + 1e-3 && q.y > b.y0 - 1e-3 && q.y < b.y1 + 1e-3
+        };
+        self.heat_areas().into_iter().filter(|(k, corners, sheets)| {
+            let h = &self.circuit.heat[*k];
+            let group = nets[&h.pin];
+            let filled = |s: &usize| self.layout.items.values().any(|i| matches!(i, Item::Fill { group: g, sheet, region } if *g == group && sheet == s && region.as_ref().map_or(true, |r| corners.iter().all(|q| holds(r, q)))));
+            let joined = sheets.len() < 2 || self.layout.items.values().any(|i| matches!(i, Item::Joint { group: g, at } if *g == group && holds(corners, at)));
+            !(joined && sheets.iter().all(filled))
+        }).map(|(k, corners, _)| {
+            let pin = &self.circuit.heat[k].pin;
+            Violation { rule: "heat_copper", message: format!("the copper for the heat of {pin} is missing or not joined"), at: Some(corners[0].into()), actual: None, required: None }
+        }).collect()
+    }
+
     fn name(&self, w: What) -> String {
         let net = |g: Option<usize>| g.map_or("no net", |g| &self.circuit.nets[g].name);
         match w {
             What::Body(i) => self.circuit.parts[i].r#ref.clone(),
             What::Terminal(b, t) => {
-                let part = &self.circuit.parts[b];
-                let num = &self.circuit.footprints[&part.footprint].pads[t].num;
-                format!("pad {}.{num} ({})", part.r#ref, net(self.layout.task.bodies[b].terminals[t].group))
+                format!("{} ({})", self.pad_name(b, t), net(self.layout.task.bodies[b].terminals[t].group))
             }
+            What::Group(g) => format!("net {}", net(Some(g))),
             What::Item(id) => match &self.layout.items[&id] {
                 Item::Path { group, .. } => format!("track {id} ({})", net(Some(*group))),
                 Item::Joint { group, .. } => format!("via {id} ({})", net(Some(*group))),
@@ -391,6 +478,9 @@ impl Board {
             Rule::AwayFromSide => ("part_not_at_edge", format!("{a} is too far from its board edge")),
             Rule::BlockedRegion => ("blocked_area", format!("{a} is in {b}")),
             Rule::TooNarrow => ("track_width", format!("{a} is too narrow")),
+            Rule::WeaklyHeld => ("thermal_bridges", format!("{a} is joined to its filled copper by a single thin bridge")),
+            Rule::TooLong => ("net_length", format!("the tracks of {a} are too long")),
+            Rule::TooFar => ("distance", format!("{a} is too far from {b}")),
             Rule::EdgeGap => ("edge_clearance", format!("{a} is too close to the board edge")),
             Rule::HoleGap => ("hole_to_hole", format!("the holes of {a} and {b} are too close")),
             Rule::Touching => ("short", format!("{a} touches {b}")),
@@ -404,6 +494,7 @@ impl Board {
 
     pub fn check(&self) -> Vec<Violation> {
         let mut v: Vec<Violation> = check::check(&self.layout).iter().map(|i| self.describe(i)).collect();
+        v.extend(self.check_heat());
         v.extend(self.check_labels());
         v
     }

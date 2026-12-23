@@ -1,5 +1,5 @@
 use ariadne::board::{Board, Op, Reply};
-use ariadne::circuit::{Block, Circuit, Pair};
+use ariadne::circuit::{Block, Circuit, Distance, Heat, Pair};
 use ariadne::design::{design, from_json, shrink, stray, to_json, Options, Purpose};
 
 fn tiny() -> Board {
@@ -230,4 +230,43 @@ fn pairs_are_matched_measured_and_validated() {
     assert!(b.check().is_empty());
     let again = from_json(&to_json(&b, None).to_string()).unwrap();
     assert!(again.measure().pairs[0].skew_mm.unwrap() <= 1.0);
+}
+
+#[test]
+fn distance_length_width_and_heat_are_validated_kept_and_checked() {
+    let with = |change: &dyn Fn(&mut Circuit)| {
+        let mut c = tiny().circuit;
+        change(&mut c);
+        c.validate().map(|_| Board::new(c))
+    };
+    let heat = |pin: &str, area, all_layers| Heat { pin: pin.into(), area, all_layers };
+    for (change, why) in [
+        (&(|c: &mut Circuit| c.max_distance = vec![Distance { pins: ["R1.1".into(), "R9.1".into()], mm: 3.0 }]) as &dyn Fn(&mut Circuit), "R9.1, which doesn't exist"),
+        (&|c| c.nets.iter_mut().for_each(|n| n.max_length = Some(0.0)), "greater than zero"),
+        (&|c| c.heat = vec![Heat { pin: "R1.1".into(), area: [-9.0, -1.0, -5.0, 1.0], all_layers: false }], "doesn't touch the pad"),
+        (&|c| c.heat = vec![Heat { pin: "R1.1".into(), area: [-3.0, -1.0, 3.0, 1.0], all_layers: false }], "too close to pad 2"),
+    ] {
+        let e = with(change).unwrap_err();
+        assert!(e.contains(why), "{e}");
+    }
+    let vcc = |c: &mut Circuit| {
+        c.max_distance = vec![Distance { pins: ["J1.1".into(), "R1.1".into()], mm: 6.0 }];
+        let n = c.nets.iter_mut().find(|n| n.name == "VCC").unwrap();
+        (n.min_width, n.max_length) = (0.5, Some(12.0));
+        c.heat = vec![heat("R1.1", [-4.0, -1.5, -0.6, 1.5], true)];
+    };
+    let mut b = with(&vcc).unwrap();
+    design(&mut b, &Options::default()).unwrap();
+    assert!(b.check().is_empty(), "{:?}", b.check());
+    let text = to_json(&b, None).to_string();
+    assert!(from_json(&text).unwrap().check().is_empty());
+    assert!(b.measure().net_length_mm["VCC"] <= 12.0);
+    // Without its copper the resistor stays hot.
+    let mut bare = b.clone();
+    bare.layout.items.retain(|_, i| !matches!(i, layout::model::Item::Fill { region: Some(_), .. }));
+    assert!(bare.check().iter().any(|v| v.rule == "heat_copper"));
+    let id = op(&mut b, r#"{"op":"add_track","net":"VCC","layer":"F.Cu","width":0.2,"path":[[1,14],[18,14]]}"#).id.unwrap();
+    let rules: Vec<_> = b.check().into_iter().map(|v| v.rule).collect();
+    assert!(rules.contains(&"net_length") && rules.contains(&"track_width"), "{rules:?}");
+    assert!(op(&mut b, &format!(r#"{{"op":"remove","id":"{id}"}}"#)).ok);
 }

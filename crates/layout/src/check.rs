@@ -1,6 +1,6 @@
 //! Lists every broken limit and missing link, with where it is.
 use crate::fill::FillMap;
-use crate::model::{Item, Layout};
+use crate::model::{Item, Layout, Neck};
 use crate::pair::{matches, Match};
 use maths::geom::{in_polygon, p, ring, Bbox, Shape, EPS, P};
 use maths::graph::DisjointSets;
@@ -12,6 +12,7 @@ pub enum What {
     /// Body and terminal number.
     Terminal(usize, usize),
     Item(u32),
+    Group(usize),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -23,6 +24,10 @@ pub enum Rule {
     AwayFromSide,
     BlockedRegion,
     TooNarrow,
+    /// All paths of a group together are too long.
+    TooLong,
+    /// Two terminals that must be close together aren't.
+    TooFar,
     EdgeGap,
     HoleGap,
     /// Things of different groups touch.
@@ -30,6 +35,8 @@ pub enum Rule {
     Gap,
     /// Two terminals of one group are not linked.
     NotLinked,
+    /// A fill holds a terminal with a hole by a single bridge, and no path helps.
+    WeaklyHeld,
     /// The two paths of a pair differ too much in length.
     Unmatched,
     /// The two paths of a pair run apart for too long.
@@ -123,6 +130,19 @@ pub fn smallest_gap(l: &Layout) -> Option<f64> {
         .min_by(f64::total_cmp)
 }
 
+/// Whether every point of a path is this close to a terminal of its group.
+fn within_reach(l: &Layout, group: usize, sheet: usize, points: &[P], reach: f64) -> bool {
+    let ends: Vec<Shape> = l.placed().into_iter().filter(|t| t.group == Some(group) && t.on(sheet)).map(|t| t.shape).collect();
+    points.windows(2).all(|w| {
+        let n = (w[0].dist(w[1]) / 0.1).ceil().max(1.0) as usize;
+        (0..=n).all(|k| {
+            let f = k as f64 / n as f64;
+            let q = p(w[0].x + (w[1].x - w[0].x) * f, w[0].y + (w[1].y - w[0].y) * f);
+            ends.iter().any(|s| s.dist_pt(q) <= reach + EPS)
+        })
+    })
+}
+
 pub fn check(l: &Layout) -> Vec<Issue> {
     let (task, sp, lim) = (&l.task, &l.task.space, &l.task.limits);
     let mut out = vec![];
@@ -174,8 +194,29 @@ pub fn check(l: &Layout) -> Vec<Issue> {
     for (id, it) in &l.items {
         if let Item::Path { group, sheet, width, points } = it {
             let need = task.groups[*group].min_width[*sheet];
-            if *width < need - EPS {
+            let neck = |n: &Neck| *width >= n.width - EPS && within_reach(l, *group, *sheet, points, n.reach);
+            if *width < need - EPS && !task.groups[*group].neck.as_ref().is_some_and(neck) {
                 add(Rule::TooNarrow, What::Item(*id), None, Some(points[0]), Some((*width, need)));
+            }
+        }
+    }
+    let mut length = vec![0.0; task.groups.len()];
+    for it in l.items.values() {
+        if let Item::Path { group, points, .. } = it {
+            length[*group] += points.windows(2).map(|w| w[0].dist(w[1])).sum::<f64>();
+        }
+    }
+    for (g, group) in task.groups.iter().enumerate() {
+        if length[g] > group.max_length + EPS {
+            add(Rule::TooLong, What::Group(g), None, None, Some((length[g], group.max_length)));
+        }
+    }
+    for tie in &task.ties {
+        let at = |(b, t): (usize, usize)| l.poses[b].map(|q| q.apply(task.bodies[b].terminals[t].at));
+        if let (Some(a), Some(b)) = (at(tie.ends[0]), at(tie.ends[1])) {
+            if a.dist(b) > tie.most + EPS {
+                let of = |r: (usize, usize)| What::Terminal(r.0, r.1);
+                add(Rule::TooFar, of(tie.ends[0]), Some(of(tie.ends[1])), Some(a), Some((a.dist(b), tie.most)));
             }
         }
     }
@@ -231,7 +272,15 @@ pub fn check(l: &Layout) -> Vec<Issue> {
         let mut first = HashMap::new();
         for (i, q) in c.iter().enumerate() {
             if q.group == Some(group) && q.sheet.map_or(true, |s| s == sheet) {
-                for piece in m.touching(&q.shape) {
+                // Joints are covered by the fill, without a gap.
+                let hole = if q.kind == Kind::Terminal { q.hole } else { 0.0 };
+                for k in if hole > 0.0 { m.weak(&q.shape, q.at) } else { vec![] } {
+                    let helps = |o: &Thing| o.kind == Kind::Path && o.group == q.group && o.sheet == Some(sheet) && o.shape.gap(&q.shape) <= EPS && m.touching(&o.shape).contains(&k);
+                    if !c.iter().any(helps) {
+                        add(Rule::WeaklyHeld, q.what, None, Some(q.at), Some((1.0, 2.0)));
+                    }
+                }
+                for piece in m.joined_to(&q.shape, q.at, hole) {
                     sets.join(*first.entry(piece).or_insert(i), i);
                 }
             }

@@ -82,6 +82,8 @@ def build(board, q):
         p = pcbnew.PAD(f)
         p.SetNumber(d["num"])
         p.SetShape(shapes[d["shape"]])
+        # A new pad is round, and keeps the bridges of a round one otherwise.
+        p.SetThermalSpokeAngleDegrees(45 if d["shape"] == "circle" else 90)
         p.SetSize(pcbnew.VECTOR2I(nm(d["w"]), nm(d["h"])))
         if d["shape"] == "roundrect":
             p.SetRoundRectCornerRadius(nm(d["corner"]))
@@ -178,8 +180,8 @@ def export(design, path):
                 sys.exit(f"the label of {f.GetReference()} is turned the wrong way")
             text.SetPosition(at([label["x"], label["y"]]))
 
-    fills = [(o["net"], o["layer"], o.get("region") or outline["points"]) for o in ops if o["op"] == "fill_area"]
-    fills += [(la["net"], la["name"], outline["points"]) for la in circuit["layers"] if la["kind"] == "plane"]
+    fills = [(o["net"], o["layer"], o.get("region")) for o in ops if o["op"] == "fill_area"]
+    fills += [(la["net"], la["name"], None) for la in circuit["layers"] if la["kind"] == "plane"]
     for op in ops:
         if op["op"] == "add_track":
             for a, b in zip(op["path"], op["path"][1:]):
@@ -206,7 +208,9 @@ def export(design, path):
             z.SetDoNotAllowFootprints("parts" in op["blocks"])
             z.SetDoNotAllowPads(False)
     for net, name, region in fills:
-        z = area(board, region, [layer[name]])
+        z = area(board, region or outline["points"], [layer[name]])
+        # A filled layer makes way for an area with a purpose of its own.
+        z.SetPriority(1 if region else 0) if hasattr(z, "SetPriority") else z.SetAssignedPriority(1 if region else 0)
         z.SetNet(nets[net])
         z.SetLocalClearance(nm(rules["fill_clearance"]))
         z.SetMinThickness(nm(rules["fill_min_width"]))

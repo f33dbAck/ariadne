@@ -51,3 +51,28 @@ out. All eight boards pass KiCad 7 without errors, and the pairs stay in their l
 On the shrunk two-layer filter (3 runs each) corners fell from 60 to 13. Its area
 averaged 158.1 instead of 161.4 mm2, vias rose from 2.7 to 4.3, and the search
 took 50 instead of 34 s.
+
+## With rules for clocks, supply, power and heat
+
+Measured on 2026-12-23, 4 runs each. All eight boards pass KiCad 7 without errors
+and keep every new rule. Ground is now linked by its fill instead of by tracks,
+and only the best of four placements is routed.
+
+| | In blocks | In one piece |
+| --- | --- | --- |
+| Track | 1,509 mm, 84 vias | 1,559 mm, 92 vias |
+| Time | 60 to 165 s, 98 s on average | 42 to 349 s, 200 s on average |
+
+For the first time blocks need less track than one piece, and are found sooner:
+parts that must sit close together are already together when the board is laid out.
+
+| Uno | Arduino's own | Before, 8 boards | Now, 8 boards |
+| --- | --- | --- | --- |
+| Main supply capacitor to the processor's pin | 2.9 mm | 9.9 to 14.7 mm | 1.8 to 3.5 mm |
+| Each processor clock net | 4.9 mm | 4.9 to 44.3 mm | 1.3 to 5.7 mm |
+| Each USB chip clock net | 7.9 and 8.0 mm | 6.1 to 15.2 mm | 4.2 to 11.7 mm |
+| Power track narrower than its rule | 12 % | 42 to 63 % | 14 to 24 %, all within 3 mm of a pad |
+| Copper for the regulator's heat | about 170 mm2 on both sides | none | 120 mm2 on both sides |
+
+The shrunk two-layer filter (3 runs each) has a third less track than before, 41
+instead of 62 mm, but its area averages 166.2 instead of 158.1 mm2.

@@ -211,7 +211,11 @@ def convert(path, settings):
         vias += len(s.findall("via"))
         if len(pins) > 1:
             name = s.get("name").replace("/", "_")
-            nets.append({"name": name, "current": settings["current"].get(name, 0.0), "width": tidy(widths[s.get("class", "0")]), "pins": pins})
+            net = {"name": name, "current": settings["current"].get(name, 0.0), "width": tidy(widths[s.get("class", "0")]), "pins": pins}
+            for key in ("min_width", "max_length"):
+                if name in settings.get(key, {}):
+                    net[key] = settings[key][name]
+            nets.append(net)
     circuit = {
         "name": settings["name"],
         "layers": [{"name": "F.Cu", "kind": "signal", "gap_below": 1.5}, {"name": "B.Cu", "kind": "signal"}],
@@ -219,6 +223,7 @@ def convert(path, settings):
         "outline": {"points": points, "cutouts": holes},
         "footprints": footprints, "parts": parts, "nets": nets,
         "fills": settings["fills"], "near": settings["near"], "blocks": settings["blocks"], "pairs": settings["pairs"],
+        "max_distance": settings.get("max_distance", []), "heat": settings.get("heat", []),
     }
     return circuit, {"track_length_mm": round(length, 1), "vias": vias, "parts": len(parts)}
 

@@ -98,7 +98,8 @@ fn task_of(task: &Task, units: &[Unit]) -> Task {
         }
     }
     let attract = task.attract.iter().filter_map(|[a, b]| Some([*place.get(a)?, *place.get(b)?])).filter(|[a, b]| a.0 != b.0).collect();
-    Task { bodies: units.iter().map(|u| u.body.clone()).collect(), attract, ..task.clone() }
+    let ties = task.ties.iter().filter_map(|t| Some(Tie { ends: [*place.get(&t.ends[0])?, *place.get(&t.ends[1])?], ..*t })).filter(|t| t.ends[0].0 != t.ends[1].0).collect();
+    Task { bodies: units.iter().map(|u| u.body.clone()).collect(), attract, ties, ..task.clone() }
 }
 
 /// Arranges and links some units, and makes one of them.

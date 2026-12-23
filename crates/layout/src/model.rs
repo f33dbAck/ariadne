@@ -46,6 +46,8 @@ pub struct Terminal {
     pub shape: Shape,
     /// Above zero: the terminal passes through every sheet around a hole.
     pub hole_radius: f64,
+    /// It is on every sheet even without a hole of its own.
+    pub through: bool,
     pub group: Option<usize>,
 }
 
@@ -116,6 +118,26 @@ pub struct Group {
     pub best_width: f64,
     /// How much its length counts when arranging bodies.
     pub weight: f64,
+    /// Lets paths be narrower than `min_width` close to where they end.
+    pub neck: Option<Neck>,
+    /// Longest that all its paths may be together; infinite if it doesn't matter.
+    pub max_length: f64,
+}
+
+/// A narrower stretch of path, for terminals that a full one can't get to.
+#[derive(Clone, Copy, Debug)]
+pub struct Neck {
+    pub width: f64,
+    /// How far from a terminal of the same group it may reach.
+    pub reach: f64,
+}
+
+/// Two terminals (body, terminal) that must be close together.
+#[derive(Clone, Copy, Debug)]
+pub struct Tie {
+    pub ends: [(usize, usize); 2],
+    /// Largest straight distance between them.
+    pub most: f64,
 }
 
 /// Two groups whose paths run side by side and are about equally long.
@@ -139,6 +161,8 @@ pub struct Task {
     pub groups: Vec<Group>,
     /// Pairs of (body, terminal) that should end up close together.
     pub attract: Vec<[(usize, usize); 2]>,
+    /// The same with a firm limit.
+    pub ties: Vec<Tie>,
     /// (group, sheet) to fill after routing.
     pub fills: Vec<(usize, usize)>,
     /// Groups that go on outside the space. The router makes sure that they can
@@ -241,7 +265,7 @@ impl Layout {
                     at: pose.apply(t.at),
                     shape: t.shape.map(|q| pose.apply(q)),
                     hole_radius: t.hole_radius,
-                    sheet: if t.hole_radius > 0.0 { None } else { Some(self.task.face(pose.flipped)) },
+                    sheet: if t.hole_radius > 0.0 || t.through { None } else { Some(self.task.face(pose.flipped)) },
                 });
             }
         }

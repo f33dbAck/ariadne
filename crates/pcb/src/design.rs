@@ -7,7 +7,6 @@ use layout::coupling::coupling;
 use layout::route::{Negotiated, RouteError, RouteOptions};
 use layout::nest::{Cluster, Nest};
 use layout::solve::{Failure, Solver};
-use layout::widen::widen;
 use maths::graph::Buckets;
 use serde_json::{json, Value};
 
@@ -37,8 +36,8 @@ impl Default for Options {
             margin: 0.4,
             purpose: Purpose::Batch,
             harm_price: 0.0,
-            arrange: ArrangeOptions { steps: 200_000, grid: 0.1, crossing_cost: 5.0 },
-            route: RouteOptions { grid: 0.1, joint_cost: 2.0, tries_per_group: 8, loose_cost: 1.5, corner_cost: 0.5 },
+            arrange: ArrangeOptions { steps: 200_000, grid: 0.1, crossing_cost: 5.0, starts: 4 },
+            route: RouteOptions { grid: 0.1, joint_cost: 2.0, tries_per_group: 14, loose_cost: 1.5, corner_cost: 0.5 },
             block_attempts: 160,
         }
     }
@@ -49,6 +48,7 @@ fn solver(opt: &Options) -> Solver {
         margin: opt.margin,
         arranger: Box::new(Shuffle { options: opt.arrange }),
         router: Box::new(Negotiated::<Buckets>::new(opt.route)),
+        wide_run: Some(WIDE_RUN),
     }
 }
 
@@ -64,7 +64,8 @@ fn nest(b: &Board, opt: &Options) -> Result<Nest, String> {
     let blocks: &[Block] = if opt.block_attempts > 0 { &c.blocks } else { &[] };
     let clusters: Vec<Cluster> = blocks.iter().map(|q| cluster(c, q)).collect();
     let how = Compactor {
-        solver: solver(&Options { arrange: ArrangeOptions { steps: opt.arrange.steps.min(80_000), ..opt.arrange }, ..*opt }),
+        // Tracks are widened later, when the whole board is there.
+        solver: Solver { wide_run: None, ..solver(&Options { arrange: ArrangeOptions { steps: opt.arrange.steps.min(80_000), ..opt.arrange }, ..*opt }) },
         prices: Purpose::Batch.prices(opt.harm_price),
         grid: opt.arrange.grid,
         keep_space: false,
@@ -136,7 +137,7 @@ pub fn shrink(b: &mut Board, opt: &Options, progress: impl FnMut(&Progress)) -> 
     })?;
     b.circuit.outline.points = l.task.space.boundary.iter().map(|&q| q.into()).collect();
     b.layout = n.open(&l);
-    widen(&mut b.layout, WIDE_RUN);
+    b.add_heat_copper();
     Ok(())
 }
 
@@ -178,7 +179,7 @@ pub fn design(b: &mut Board, opt: &Options) -> Result<u64, String> {
         match solver.solve(&n.layout, seeds, opt.threads) {
             Ok(s) => {
                 b.layout = n.open(&s.layout);
-                widen(&mut b.layout, WIDE_RUN);
+                b.add_heat_copper();
                 return Ok(s.seed);
             }
             Err(failed) => {
@@ -195,13 +196,11 @@ pub fn design(b: &mut Board, opt: &Options) -> Result<u64, String> {
 
 fn explain(b: &Board, n: &Nest, f: &Failure) -> String {
     match f {
-        Failure::DoesNotFit => "the parts don't fit on the board without overlapping".into(),
+        Failure::DoesNotFit => "the parts don't fit on the board without overlapping or breaking a max_distance".into(),
         Failure::Route(RouteError::StillConflicting { tries }) => format!("tracks still conflict after {tries} tries"),
         Failure::Route(RouteError::Unreachable { group, body, terminal }) => {
             let (body, terminal) = n.origin(*body, *terminal);
-            let part = &b.circuit.parts[body];
-            let pad = &b.circuit.footprints[&part.footprint].pads[terminal].num;
-            format!("no track for {} fits through to {}.{pad}", b.circuit.nets[*group].name, part.r#ref)
+            format!("no track for {} fits through to {}", b.circuit.nets[*group].name, b.pad_name(body, terminal))
         }
         // Item ids belong to the failed layout, so only the rule is named.
         Failure::Rejected(i) => format!("a finished layout broke a rule: {:?}", i.rule),

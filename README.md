@@ -41,11 +41,10 @@ blocks last. It keeps the tracks inside a block unless one is in the way.
 Nets with a fill, such as ground, are linked at the end across the whole board.
 `examples/uno` is a board of 51 parts done this way:
 
-    target/release/ariadne solve examples/uno/uno.json --margin 0.6 --block-attempts 24 -o out/uno.json
-    target/release/ariadne solve examples/uno/uno.json --margin 0.6 --block-attempts 0 -o out/whole.json
+    target/release/ariadne solve examples/uno/uno.json --attempts 60 --block-attempts 16 -o out/uno.json
+    target/release/ariadne solve examples/uno/uno.json --attempts 60 --block-attempts 0 -o out/whole.json
 
-`docs/BLOCKS.md` compares the two. The second line ignores the blocks and lays everything out at once. `--margin` keeps
-more room between parts, which this board needs.
+`docs/BLOCKS.md` compares the two. The second line ignores the blocks and lays everything out at once.
 
 ## Tidy tracks
 
@@ -54,6 +53,23 @@ with a price on corners, and a track only changes width where the new width hold
 for at least 5 mm, or from end to end. The prices and the 5 mm are in
 `crates/pcb/src/design.rs`; the general engine takes them as options
 (`corner_cost` and the `run` of `widen`). `measures.corners` counts the bends.
+
+## Rules for clocks, supply, power and heat
+
+| What for | In the circuit | What the engine does |
+| --- | --- | --- |
+| Supply capacitors | `max_distance` between two pads | Places the parts no farther apart |
+| Clocks | `max_length` of a net | Places its parts close together, routes it early when tidying |
+| Power | `min_width` of a net | Keeps its tracks this wide; within `neck_length` (3 mm) of a pad they may be narrower |
+| Heat | `heat`: a rectangle of copper at a pad | Keeps it free of other parts and tracks, fills it and, with `all_layers`, joins the layers by vias |
+
+All are firm: a layout that breaks one is thrown away. In the general engine they
+are ties between terminals, a longest length per group, necks, and terminals that
+are on every sheet. `docs/RULES.md` lists what else complex boards need, and in
+which order it might be added.
+
+Nets with a fill, such as ground, are linked by the fill. Tracks and vias are only
+added for pads that the fill can't reach, or holds by a single bridge.
 
 ## Matched pairs
 
@@ -83,13 +99,14 @@ Known limits:
   fixed, or placed by an operation, on either side and at any angle.)
 - Routing uses a 0.1 mm grid, so gaps finer than that are not exploited.
 - Vias always go through the whole board.
-- Every net has the same smallest gap. Nets can ask for a `width`, which their
-  tracks get wherever there is room for it.
-- Fills are poured after routing, so the router also links filled nets by track.
+- Every net has the same smallest gap.
+- `max_distance` is measured in a straight line between pads, not along the track.
+- The shape and place of an area for `heat` are given, not worked out, and no
+  temperature is calculated.
 - Pairs keep a spacing and equal lengths, but nothing aims at a set impedance,
-  and a pair's two vias are not kept together. Heat is not considered.
-- A pad can end up joined to a fill by a single thin bridge. The engine doesn't see
-  it; KiCad reports it as `starved_thermal`. It is rare: try another `--seed`.
+  and a pair's two vias are not kept together.
+- A pad can still end up joined to a fill by a single thin bridge where no track
+  fits beside it. KiCad reports it as `starved_thermal`: try another `--seed`.
 - Parts in a block can't also be fixed or held at a board edge.
 - Only rectangular outlines without cut-outs can be shrunk.
 - Labels are placed last and don't affect the board's size. Beside a part where

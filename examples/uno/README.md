@@ -26,7 +26,8 @@ To make `uno.json` again from the original:
     python3 -I adapters/eagle/import_board.py UNO-TH_Rev3e.brd examples/uno/settings.json examples/uno/uno.json
 
 `settings.json` holds what the board file doesn't say: which parts are fixed, the
-assumed currents, the sizes the maker must keep to, which pins should be close together, the blocks, and the two USB pairs.
+assumed currents, the sizes the maker must keep to, which pins should be close together, the blocks, the two USB pairs,
+and the rules below.
 
 **USB.** D+ and D- run as a pair from the connector past the protection parts to
 the series resistors, and again from there to the chip. Their lengths may differ
@@ -35,3 +36,13 @@ guidelines](https://renesas.com/en/document/apn/full-speed-usb-guidelines-full-s
 How far they may run apart (15 and 5 mm) is our own choice; most of it is the way
 in and out of the connector and the two separate protection parts. The 90 ohm
 those guidelines also ask for is not aimed at.
+
+**Clocks, supply, power and heat.** Supply and reference capacitors sit within
+5 mm of the pin they serve. Microchip only says ["as close as
+possible"](https://onlinedocs.microchip.com/oxy/GUID-F626284A-58F0-4C25-A6F3-0EA5054F3E2B-en-US-6/GUID-CC81E0B7-6F43-47A3-B90A-1D521C9E3EE4.html),
+so the figure is our own. The same goes for the clock tracks: at most 10 mm of track
+per net at the processor and 14 mm at the USB chip, which has two more parts on
+each net. Power tracks are at least 0.6 mm wide before the 5 V regulator and
+0.4 mm after it. The regulator gets 10 x 12 mm of copper on both sides. Texas
+Instruments' figures for [a similar regulator](https://www.ti.com/document-viewer/LM1117/datasheet/GUID-25E393EA-E9CF-4285-AF55-DE72DB6E2B71)
+in the same package put that at about 90 degrees C per watt, against 136 without.

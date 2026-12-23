@@ -12,7 +12,8 @@ See `examples/*.json`. Fields: `name`, `layers` (top to bottom; `kind` is
 `signal`, or `plane` with a `net`), `outline` (`points`, `cutouts`), `parts`
 (`ref`, `footprint`, `value`, optional `fixed` position,
 or an `edge` the part must sit at: `left`, `right`, `top` or `bottom`), `nets` (`name`,
-`current` in amps, optional `width` that tracks get where there is room, `pins` such as `"R1.2"`), `footprints` (pads, the room a
+`current` in amps, optional `width` that tracks get where there is room, optional
+`min_width` and `max_length`, `pins` such as `"R1.2"`), `footprints` (pads, the room a
 part needs, and the `marks` it prints), and optionally `rules`, `near` (pairs of pins to keep close) and
 `fills`, and `couplings`: pairs of nets with `per_pf`, the harm that 1 pF between
 them does, in any unit and with a sign. Adapters can fill these in;
@@ -26,6 +27,16 @@ run without the other beside it, all in mm. The rules are `pair_skew` and
 `pair_apart`, and `measures.pairs` gives the figures. Lengths are compared between
 any two *stages*, a stage being a pin of each net, on the same part if there is
 one and otherwise the nearest.
+
+`max_distance` lists pads that must be close together, for example
+`{"pins": ["C6.2", "ZU4.7"], "mm": 5}`, measured between their centres (rule
+`distance`). `min_width` is the least width of a net's tracks, except within
+`rules.neck_length` of one of its pads (rule `track_width`). `max_length` limits
+all tracks of a net together (rule `net_length`). `heat` lists copper that spreads
+a part's heat, for example `{"pin": "U1.4", "area": [-5, -10.5, 5, 1.5],
+"all_layers": true}`: a rectangle in the footprint's own coordinates that touches
+the pad. The design draws it with `fill_area` and `add_via`; if they are missing
+the rule is `heat_copper`.
 
 `blocks` lists parts to lay out on their own first, for example
 `{"name": "power", "parts": ["U1", "C1"], "blocks": [...]}`. A pad's `drill` is the

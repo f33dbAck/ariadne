@@ -21,7 +21,8 @@ pub struct Aim<'a> {
     pub from: Option<&'a [Pose]>,
 }
 
-/// Finds a pose for each body that isn't fixed, or None if they don't fit.
+/// Finds a pose for each body that isn't fixed, or None if they don't fit
+/// or a tie can't be kept.
 pub trait Arranger: Send + Sync {
     fn arrange(&self, l: &Layout, aim: &Aim, seed: u64) -> Option<Vec<Pose>>;
 }
@@ -33,7 +34,15 @@ pub struct ArrangeOptions {
     pub grid: f64,
     /// What one crossing costs, as a length of link.
     pub crossing_cost: f64,
+    /// Arrangements to choose the best from, unless one is only improved or packed.
+    pub starts: usize,
 }
+
+/// Overlaps are cheap at first, so that bodies can pass each other.
+const PUSH: (f64, f64) = (30.0, 1000.0);
+
+/// How often an arrangement that breaks a limit is mended before it is given up.
+const REPAIRS: usize = 2;
 
 /// Moves, turns and swaps bodies at random under a [`Minimiser`].
 pub struct Shuffle {
@@ -43,23 +52,46 @@ pub struct Shuffle {
 impl Arranger for Shuffle {
     fn arrange(&self, l: &Layout, aim: &Aim, seed: u64) -> Option<Vec<Pose>> {
         let mut rng = Rng::new(seed);
-        let mut s = Search::new(l, &self.options, aim, &mut rng);
-        if !s.free.is_empty() {
-            let size = (s.board.x1 - s.board.x0 + s.board.y1 - s.board.y0) / 2.0;
-            // A warm start only shakes things a little, to keep what is good.
-            let (steps, hot) = if aim.from.is_some() { (self.options.steps / 2, size / 20.0) } else { (self.options.steps, size) };
-            let method: &dyn Minimiser = &Annealing { steps, hot, cold: size / 800.0 };
-            method.run(&mut s, &mut rng);
-        }
-        if s.free.iter().any(|&i| s.clash(i) > 0.0) || s.oversize() > 0.0 {
-            return None;
-        }
-        Some(s.poses)
+        let starts = if aim.from.is_some() || aim.area_price.is_some() { 1 } else { self.options.starts.max(1) };
+        let found = (0..starts).filter_map(|_| self.once(l, aim, &mut rng));
+        found.min_by(|a, b| a.0.total_cmp(&b.0)).map(|q| q.1)
     }
 }
 
+impl Shuffle {
+    /// One arrangement and how good it is; lower is better.
+    fn once(&self, l: &Layout, aim: &Aim, rng: &mut Rng) -> Option<(f64, Vec<Pose>)> {
+        let mut s = Search::new(l, &self.options, aim, rng);
+        if s.free.is_empty() {
+            return s.fits(l).then_some((0.0, s.poses));
+        }
+        let size = (s.board.x1 - s.board.x0 + s.board.y1 - s.board.y0) / 2.0;
+        // A warm start only shakes things a little, to keep what is good.
+        let (steps, hot) = if aim.from.is_some() { (self.options.steps / 2, size / 20.0) } else { (self.options.steps, size) };
+        let method: &dyn Minimiser = &Annealing { steps, hot, cold: size / 800.0 };
+        method.run(&mut s, rng);
+        for _ in 0..REPAIRS {
+            if s.fits(l) {
+                break;
+            }
+            // Shaken a little, with more weight on what is wrong.
+            s.pushes = (s.pushes.1, 2.0 * s.pushes.1);
+            s.warm = true;
+            Annealing { steps: self.options.steps / 5, hot: size / 10.0, cold: size / 800.0 }.run(&mut s, rng);
+        }
+        let all = |n: usize| (0..n).collect::<Vec<_>>();
+        s.fits(l).then(|| (s.energy(&all(s.poses.len()), &all(s.nets.len())) + s.shared(), s.poses))
+    }
+}
+
+/// The share of a group's largest length that straight links may use up, as
+/// finished paths go round things.
+const STRAIGHT: f64 = 0.7;
+
 struct Net {
     weight: f64,
+    /// Going beyond this length is as bad as an overlap.
+    most: f64,
     /// Body and terminal position for each quarter turn.
     ends: Vec<(usize, [P; 4])>,
     counts_crossings: bool,
@@ -91,6 +123,25 @@ fn crossings(a: &Links, b: &Links) -> usize {
     n
 }
 
+/// The share of a body's rim that its paths may take up before it gets more
+/// than the usual margin, and how many times the margin it gets at most.
+const RIM_SHARE: f64 = 0.04;
+const MOST_ROOM: f64 = 8.0;
+
+/// What it costs to go into that extra room, per length.
+const SQUEEZE: f64 = 30.0;
+
+/// How many times the usual margin a body should get: more if many paths have
+/// to get out past a short rim.
+fn crowding(task: &Task, b: &Body) -> f64 {
+    if b.against.is_some() || b.fixed.is_some() {
+        return 1.0;
+    }
+    let rim = 2.0 * (b.room[2] - b.room[0] + b.room[3] - b.room[1]);
+    let taken: f64 = b.terminals.iter().filter_map(|t| t.group).map(|g| task.groups[g].width + task.limits.gap).sum();
+    (taken / rim / RIM_SHARE).clamp(1.0, MOST_ROOM)
+}
+
 struct Search {
     /// Room of each body for each quarter turn, margin included.
     rooms: Vec<[Bbox; 4]>,
@@ -102,12 +153,16 @@ struct Search {
     odd_boundary: Option<Vec<P>>,
     against: Vec<Option<Side>>,
     half_margin: f64,
+    /// More room around each body, which it only gets where there is some.
+    extra: Vec<f64>,
     area_price: Option<f64>,
     warm: bool,
     barred: Vec<Vec<P>>,
     grid: f64,
     crossing_cost: f64,
+    /// Price of an overlap, per length: now, and at the start and the end.
     push: f64,
+    pushes: (f64, f64),
     poses: Vec<Pose>,
     /// Quarter turn and room of each body as it stands, margin included.
     turn: Vec<usize>,
@@ -156,12 +211,15 @@ impl Search {
         };
         let mut nets: Vec<Net> = task.groups.iter().enumerate().map(|(g, group)| Net {
             weight: group.weight,
+            most: STRAIGHT * group.max_length,
             ends: task.bodies.iter().enumerate().flat_map(|(b, body)| {
                 body.terminals.iter().enumerate().filter(|(_, t)| t.group == Some(g)).map(move |(t, _)| (b, t))
             }).map(|(b, t)| end(b, t)).collect(),
             counts_crossings: !task.has_solid_sheet(g) && !task.fills.iter().any(|f| f.0 == g),
         }).collect();
-        nets.extend(task.attract.iter().map(|q| Net { weight: 2.0, ends: q.iter().map(|&(b, t)| end(b, t)).collect(), counts_crossings: false }));
+        let link = |ends: &[(usize, usize); 2], most| Net { weight: 2.0, most, ends: ends.iter().map(|&(b, t)| end(b, t)).collect(), counts_crossings: false };
+        nets.extend(task.attract.iter().map(|q| link(q, f64::INFINITY)));
+        nets.extend(task.ties.iter().map(|q| link(&q.ends, q.most)));
         let mut nets_of = vec![vec![]; task.bodies.len()];
         for (k, n) in nets.iter().enumerate() {
             for (b, _) in &n.ends {
@@ -195,11 +253,14 @@ impl Search {
             barred,
             against: task.bodies.iter().map(|b| b.against).collect(),
             half_margin: aim.margin / 2.0,
+            // Packing leaves no room to spare.
+            extra: task.bodies.iter().map(|b| if aim.area_price.is_some() { 0.0 } else { aim.margin / 2.0 * (crowding(task, b) - 1.0) }).collect(),
             area_price: aim.area_price,
             warm: aim.from.is_some(),
             grid: opt.grid,
             crossing_cost: opt.crossing_cost,
-            push: 30.0,
+            push: PUSH.0,
+            pushes: PUSH,
             turn: vec![0; task.bodies.len()],
             now: vec![board; task.bodies.len()],
             poses,
@@ -260,6 +321,16 @@ impl Search {
         t
     }
 
+    /// How far others come into the extra room that two bodies want between them.
+    fn squeeze(&self, i: usize) -> f64 {
+        let a = self.room(i);
+        (0..self.poses.len()).filter(|&j| j != i && self.poses[j].flipped == self.poses[i].flipped).map(|j| {
+            let (b, more) = (self.room(j), self.extra[i] + self.extra[j]);
+            let (dx, dy) = (a.x1.min(b.x1) - a.x0.max(b.x0), a.y1.min(b.y1) - a.y0.max(b.y0));
+            (dx.min(dy) + more).clamp(0.0, more)
+        }).sum()
+    }
+
     /// The box all rooms share, without the margin around its outside.
     fn hull(&self) -> Bbox {
         let mut h = Bbox { x0: f64::MAX, y0: f64::MAX, x1: f64::MIN, y1: f64::MIN };
@@ -299,11 +370,23 @@ impl Search {
         e
     }
 
+    /// Whether nothing overlaps and every tie is kept.
+    fn fits(&self, l: &Layout) -> bool {
+        // Ties come last in the list of nets.
+        let ties = self.nets.len() - l.task.ties.len()..self.nets.len();
+        ties.into_iter().all(|k| self.length(k) <= self.nets[k].most) && self.free.iter().all(|&i| self.clash(i) <= 0.0) && self.oversize() <= 0.0
+    }
+
+    fn length(&self, k: usize) -> f64 {
+        self.links[k].lines.iter().map(|(a, b)| a.dist(*b)).sum()
+    }
+
     /// Everything that depends on these bodies and nets.
     fn energy(&self, bodies: &[usize], nets: &[usize]) -> f64 {
-        let mut e: f64 = bodies.iter().map(|&b| self.push * self.clash(b)).sum();
+        let mut e: f64 = bodies.iter().map(|&b| self.push * self.clash(b) + SQUEEZE * self.squeeze(b)).sum();
         for &k in nets {
-            e += self.nets[k].weight * self.links[k].lines.iter().map(|(a, b)| a.dist(*b)).sum::<f64>();
+            let long = self.length(k);
+            e += self.nets[k].weight * long + self.push * (long - self.nets[k].most).max(0.0);
             if !self.nets[k].counts_crossings {
                 continue;
             }
@@ -334,6 +417,7 @@ impl Energy for Search {
         if let Some(&j) = bodies.get(1) {
             nets.extend(self.nets_of[j].iter().filter(|k| !self.nets_of[i].contains(k)));
         }
+        self.push = self.pushes.0 * (self.pushes.1 / self.pushes.0).powf(progress);
         let before = self.energy(&bodies, &nets) + self.shared();
         self.old_poses.clear();
         self.old_poses.extend(bodies.iter().map(|&b| (b, self.poses[b])));

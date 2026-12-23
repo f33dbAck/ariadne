@@ -19,6 +19,8 @@ pub struct Rules {
     pub fill_min_width: f64,
     /// Width the router uses unless the current needs more.
     pub routed_width: f64,
+    /// How far from a pad a track may be narrower than its net's `min_width`.
+    pub neck_length: f64,
     pub copper_oz: f64,
     pub inner_copper_oz: f64,
     pub temp_rise_c: f64,
@@ -43,6 +45,7 @@ impl Default for Rules {
             fill_clearance: 0.25,
             fill_min_width: 0.25,
             routed_width: 0.20,
+            neck_length: 3.0,
             copper_oz: 1.0,
             inner_copper_oz: 0.5,
             temp_rise_c: 10.0,
@@ -217,6 +220,13 @@ pub struct Net {
     /// Tracks are widened up to this where there is room.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub width: f64,
+    /// Tracks are at least this wide, except for a short neck at a pad that is
+    /// too small or too crowded for it.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub min_width: f64,
+    /// Longest that all its tracks may be together, e.g. for a clock.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_length: Option<f64>,
     /// "R1.2" means pad 2 of part R1.
     pub pins: Vec<String>,
 }
@@ -262,6 +272,12 @@ pub struct Circuit {
     /// capacitor and the supply pin it serves.
     #[serde(default)]
     pub near: Vec<[String; 2]>,
+    /// The same with a firm limit.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub max_distance: Vec<Distance>,
+    /// Copper that spreads the heat of a part.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub heat: Vec<Heat>,
     /// How much stray capacitance between two nets hurts, from a simulation.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub couplings: Vec<Coupling>,
@@ -270,6 +286,27 @@ pub struct Circuit {
     /// Nets that run side by side, such as the two lines of a USB port.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pairs: Vec<Pair>,
+}
+
+/// The straight distance between the centres of two pads, at most.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Distance {
+    pub pins: [String; 2],
+    pub mm: f64,
+}
+
+/// A rectangle of copper that belongs to a pad and moves with its part. No
+/// other part may stand on it.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Heat {
+    pub pin: String,
+    /// x0, y0, x1, y1 in the footprint's own coordinates.
+    pub area: [f64; 4],
+    /// The same area on every signal layer, joined by vias.
+    #[serde(default)]
+    pub all_layers: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -290,6 +327,13 @@ pub struct Coupling {
     pub nets: [String; 2],
     /// Change in the quantity that matters per pF, with its sign.
     pub per_pf: f64,
+}
+
+impl Heat {
+    pub fn shape(&self) -> Shape {
+        let [x0, y0, x1, y1] = self.area;
+        Shape::polygon(&[p(x0, y0), p(x1, y0), p(x1, y1), p(x0, y1)])
+    }
 }
 
 impl Circuit {
@@ -393,6 +437,45 @@ impl Circuit {
         for q in self.near.iter().flatten() {
             if !pins.contains(q) {
                 return Err(format!("near uses {q}, which doesn't exist"));
+            }
+        }
+        for q in &self.max_distance {
+            if let Some(n) = q.pins.iter().find(|n| !pins.contains(*n)) {
+                return Err(format!("max_distance uses {n}, which doesn't exist"));
+            }
+            if !(q.mm > 0.0) {
+                return Err(format!("the distance from {} to {} must be greater than zero", q.pins[0], q.pins[1]));
+            }
+        }
+        for n in &self.nets {
+            if n.max_length.is_some_and(|v| !(v > 0.0)) {
+                return Err(format!("max_length of net {} must be greater than zero", n.name));
+            }
+            let filled = self.fills.iter().any(|f| f.net == n.name) || self.layers.iter().any(|l| l.net.as_ref() == Some(&n.name));
+            if filled && (n.max_length.is_some() || n.min_width > 0.0) {
+                return Err(format!("net {} has a fill or a plane, so limits on its tracks mean little", n.name));
+            }
+            if n.min_width > 0.0 && self.pairs.iter().any(|q| q.nets.contains(&n.name)) {
+                return Err(format!("net {} is in a pair, so it can't have a min_width", n.name));
+            }
+        }
+        let nets = self.pad_nets();
+        for h in &self.heat {
+            let net = nets.get(&h.pin).ok_or(format!("heat uses {}, which is on no net", h.pin))?;
+            let [x0, y0, x1, y1] = h.area;
+            if !(x0 < x1 && y0 < y1) {
+                return Err(format!("the heat area of {} must be given as x0, y0, x1, y1", h.pin));
+            }
+            let (name, num) = h.pin.rsplit_once('.').unwrap();
+            let shape = h.shape();
+            for d in &self.footprints[&self.part(name).unwrap().footprint].pads {
+                let gap = shape.gap(&d.local_shape());
+                if d.num == num && gap > 0.0 {
+                    return Err(format!("the heat area of {} doesn't touch the pad", h.pin));
+                }
+                if nets.get(&format!("{name}.{}", d.num)) != Some(net) && gap < r.clearance {
+                    return Err(format!("the heat area of {} is too close to pad {}", h.pin, d.num));
+                }
             }
         }
         let mut paired = HashSet::new();
