@@ -105,8 +105,8 @@ Known limits:
   temperature is calculated.
 - Pairs keep a spacing and equal lengths, but nothing aims at a set impedance,
   and a pair's two vias are not kept together.
-- A pad can still end up joined to a fill by a single thin bridge where no track
-  fits beside it. KiCad reports it as `starved_thermal`: try another `--seed`.
+- Where a pad can only be joined to a fill by a single thin bridge, the layout is
+  rejected (rule `thermal_bridges`). If no layout is found, try another `--seed`.
 - Parts in a block can't also be fixed or held at a board edge.
 - Only rectangular outlines without cut-outs can be shrunk.
 - Labels are placed last and don't affect the board's size. Beside a part where

@@ -36,7 +36,8 @@ all tracks of a net together (rule `net_length`). `heat` lists copper that sprea
 a part's heat, for example `{"pin": "U1.4", "area": [-5, -10.5, 5, 1.5],
 "all_layers": true}`: a rectangle in the footprint's own coordinates that touches
 the pad. The design draws it with `fill_area` and `add_via`; if they are missing
-the rule is `heat_copper`.
+the rule is `heat_copper`. A pad joined to a fill by too few bridges breaks
+`thermal_bridges`; that check needs no setting.
 
 `blocks` lists parts to lay out on their own first, for example
 `{"name": "power", "parts": ["U1", "C1"], "blocks": [...]}`. A pad's `drill` is the

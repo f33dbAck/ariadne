@@ -61,9 +61,9 @@ and only the best of four placements is routed.
 | | In blocks | In one piece |
 | --- | --- | --- |
 | Track | 1,509 mm, 84 vias | 1,559 mm, 92 vias |
-| Time | 60 to 165 s, 98 s on average | 42 to 349 s, 200 s on average |
+| Time | 60 to 165 s, 103 s on average | 42 to 349 s, 200 s on average |
 
-For the first time blocks need less track than one piece, and are found sooner:
+In these few runs blocks needed slightly less track than one piece and about half the time:
 parts that must sit close together are already together when the board is laid out.
 
 | Uno | Arduino's own | Before, 8 boards | Now, 8 boards |
