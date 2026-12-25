@@ -1,3 +1,25 @@
+# Built files
 target/
-out/
 __pycache__/
+.pytest_cache/
+
+# Boards and other results
+out/
+
+# Python environments
+.venv/
+venv/
+
+# Files KiCad makes for itself
+*.kicad_prl
+*.kicad_pcb-bak
+*-backups/
+_autosave-*
+fp-info-cache
+~*.lck
+
+# Systems and editors
+.DS_Store
+.idea/
+.vscode/
+*.swp
